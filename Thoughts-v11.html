@@ -1598,6 +1598,53 @@ body.select-mode-active .outline-select-checkbox {
     max-width: 1300px;
 }
 
+/* ── Clean working page: the pop-out is now a full-screen, distraction-free
+   page for one table (no dark bar, no table chrome, comfortable width). ── */
+.table-popout-overlay { background: #fbfaf7; }
+.table-popout-panel {
+    width: 100vw; max-width: none; height: 100vh;
+    border-radius: 0; box-shadow: none; background: #fbfaf7;
+}
+.table-popout-header {
+    background: #fbfaf7; color: #555; padding: 8px 20px; border-bottom: 1px solid #ece8dc;
+}
+.table-popout-header span { font-size: 14px; font-weight: 600; opacity: 1; }
+.table-popout-header .tpo-hint { font-size: 12px; font-weight: 400; color: #999; margin-left: 10px; }
+.table-popout-close { background: #eee; color: #444; }
+.table-popout-close:hover { background: #ddd; }
+.table-popout-body { background: #fbfaf7; padding: 44px 40px 120px; align-items: flex-start; }
+.table-popout-body > table,
+.table-popout-body > .table-wrapper { max-width: var(--tpo-w); margin: 0 auto; }
+.table-popout-body > .table-popped-out { width: 100% !important; max-width: var(--tpo-w) !important; margin: 0 auto; }
+/* Concentrating workspace: every typing tool stays (+✓, •, ▾, ⤢, ⋯ menu,
+   size toggle, print, per-line icons). Only the buttons that make no sense
+   here are hidden: delete, pop-out and drag-to-reorder. */
+.table-popped-out .table-delete-btn,
+.table-popped-out .table-popout-btn,
+.table-popped-out .table-drag-handle { display: none !important; }
+.table-popout-overlay { --tpo-w: 900px; --tpo-fs: 17px; }
+.table-popout-overlay.tpo-wide { --tpo-w: 1200px; }
+.table-popout-overlay.tpo-full { --tpo-w: 100%; }
+.table-popped-out .outline-text { font-size: var(--tpo-fs); line-height: 1.7; }
+.table-popped-out .cell-title { font-size: calc(var(--tpo-fs) + 5px); }
+.table-popped-out td { box-shadow: 0 1px 6px rgba(60, 50, 30, 0.08); }
+.tpo-tools { display: flex; align-items: center; gap: 6px; }
+.tpo-tools button {
+    background: #f1eee6; color: #444; border: 1px solid #e2ddd0; border-radius: 4px;
+    padding: 5px 10px; cursor: pointer; font-size: 13px; min-width: 34px;
+}
+.tpo-tools button:hover { background: #e7e2d4; }
+.tpo-tools .table-popout-close { background: #e9e5da; border-color: #d9d3c3; }
+/* keep the per-line hover icons (drag / checkbox / T / menu) above the full-screen page */
+body.rf-popout-open .outline-toggle-fixed,
+body.rf-popout-open .outline-drag-fixed,
+body.rf-popout-open .outline-checkbox-toggle-fixed,
+body.rf-popout-open .outline-today-fixed,
+body.rf-popout-open .item-hover-icon { z-index: 3100; }
+body.rf-popout-open .outline-node-menu,
+body.rf-popout-open .item-hover-panel,
+body.rf-popout-open #tableBgPopover { z-index: 3200; }
+
 /* Per-item hover control (☰): appears next to a bullet-list item on
    hover, click reveals a small panel with per-item actions (e.g. Sub). */
 .item-hover-icon {
@@ -2302,8 +2349,13 @@ body.pre-hover .outline-node-row:hover .outline-menu-inline {
 <div id="tablePopoutOverlay" class="table-popout-overlay">
     <div class="table-popout-panel">
         <div class="table-popout-header">
-            <span>Editing table — changes apply directly, just close when done</span>
-            <button class="table-popout-close" onclick="closeTablePopout()">Close ✕</button>
+            <span><span id="tablePopoutTitle">Table</span><span class="tpo-hint">Focus page · everything saves automatically · Esc to close</span></span>
+            <div class="tpo-tools">
+                <button type="button" id="tpoSmaller" title="Smaller text">A−</button>
+                <button type="button" id="tpoLarger" title="Larger text">A+</button>
+                <button type="button" id="tpoWidth" title="Page width: narrow / wide / full">↔ Narrow</button>
+                <button class="table-popout-close" onclick="closeTablePopout()">Close ✕</button>
+            </div>
         </div>
         <div id="tablePopoutBody" class="table-popout-body"></div>
     </div>
@@ -3417,6 +3469,13 @@ function quickView() {
         el.classList.add('table-popped-out');
         overlay.classList.add('active');
         document.body.style.overflow = 'hidden';
+        document.body.classList.add('rf-popout-open');
+        const ttl = document.getElementById('tablePopoutTitle');
+        if (ttl) {
+            const names = Array.prototype.map.call(el.querySelectorAll('.cell-title'), function (x) { return (x.textContent || '').trim(); }).filter(Boolean);
+            ttl.textContent = names.length ? names.join(' · ') : 'Table';
+        }
+        body.scrollTop = 0;
     }
 
     window.closeTablePopout = function () {
@@ -3436,8 +3495,42 @@ function quickView() {
         popoutPlaceholder = null;
         overlay.classList.remove('active');
         document.body.style.overflow = '';
+        document.body.classList.remove('rf-popout-open');
         if (window.scheduleCloudAutoSave) window.scheduleCloudAutoSave();
     }
+
+    // Focus page controls: text size + page width (remembered)
+    ;(function () {
+        const ov = document.getElementById('tablePopoutOverlay');
+        const wLabels = { narrow: '↔ Narrow', wide: '↔ Wide', full: '↔ Full' };
+        let fs = 17, wm = 'narrow';
+        try {
+            fs = parseInt(localStorage.getItem('rfFocusFs'), 10) || 17;
+            wm = localStorage.getItem('rfFocusW') || 'narrow';
+        } catch (e) {}
+        function apply() {
+            fs = Math.max(13, Math.min(28, fs));
+            ov.style.setProperty('--tpo-fs', fs + 'px');
+            ov.classList.toggle('tpo-wide', wm === 'wide');
+            ov.classList.toggle('tpo-full', wm === 'full');
+            document.getElementById('tpoWidth').textContent = wLabels[wm] || wLabels.narrow;
+            try { localStorage.setItem('rfFocusFs', fs); localStorage.setItem('rfFocusW', wm); } catch (e) {}
+        }
+        document.getElementById('tpoSmaller').addEventListener('click', function () { fs -= 1; apply(); });
+        document.getElementById('tpoLarger').addEventListener('click', function () { fs += 1; apply(); });
+        document.getElementById('tpoWidth').addEventListener('click', function () {
+            wm = wm === 'narrow' ? 'wide' : (wm === 'wide' ? 'full' : 'narrow'); apply();
+        });
+        apply();
+    })();
+
+    // Esc closes the clean page (capture phase on window so nothing else swallows it)
+    window.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape' || !document.body.classList.contains('rf-popout-open')) return;
+        // let an open menu / dialog / popover use Esc first
+        if (document.querySelector('.outline-node-menu.show, .item-hover-panel.show, #tableBgPopover.show')) return;
+        window.closeTablePopout();
+    }, true);
 
     document.getElementById('tablePopoutOverlay').addEventListener('click', function (e) {
         if (e.target === this) window.closeTablePopout();
@@ -5458,7 +5551,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.2 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.5 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -7186,6 +7279,7 @@ function insertNewCheckboxLine(currentLine) {
                 addBulletButtons(container);
                 new MutationObserver(function () { addBulletButtons(container); })
                     .observe(container, { childList: true, subtree: true });
+                setInterval(function () { addBulletButtons(container); }, 1500); // safety net
             }
             if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
             else start();
@@ -9533,9 +9627,9 @@ function insertNewCheckboxLine(currentLine) {
                     item(tbl.classList.contains('cell-table-small') ? '⇔ Make full width' : '▯▯ Make half width', function () { sizeBtn.click(); });
                 }
                 const popBtn = kid('.table-popout-btn');
-                if (popBtn) item('⤢ Pop out (large view)', function () { popBtn.click(); });
+                if (popBtn && !block.classList.contains('table-popped-out')) item('⤢ Pop out (large view)', function () { popBtn.click(); });
                 const delBtn = kid('.table-delete-btn');
-                if (delBtn) {
+                if (delBtn && !block.classList.contains('table-popped-out')) {
                     divider();
                     item('🗑 Delete table', function () { delBtn.click(); }).classList.add('menu-danger');
                 }
