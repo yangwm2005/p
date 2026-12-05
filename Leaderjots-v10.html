@@ -916,9 +916,25 @@
 
         /* New-entry confirmation flash */
         .item.flash-new, .reply.flash-new { animation: newEntryFlash 2.2s ease; }
+        .item.flash-new { scroll-margin-top: 10px; }
         @keyframes newEntryFlash {
             0%, 45% { background: #dcfce7; box-shadow: 0 0 0 2px #86efac; }
         }
+        /* Floating "back to the input" button */
+        .to-top-fab {
+            position: fixed; right: 20px; bottom: 22px; z-index: 850;
+            display: inline-flex; align-items: center; gap: 6px;
+            background: #4f46e5; color: #fff; border: none; cursor: pointer;
+            font-family: inherit; font-size: 0.82rem; font-weight: 600;
+            padding: 10px 16px; border-radius: 999px;
+            box-shadow: 0 8px 22px rgba(79, 70, 229, 0.35);
+            opacity: 0; transform: translateY(12px); pointer-events: none;
+            transition: opacity 0.18s, transform 0.18s, background 0.15s;
+        }
+        .to-top-fab.show { opacity: 1; transform: none; pointer-events: auto; }
+        .to-top-fab:hover { background: #4338ca; }
+        @media (max-width: 560px) { .to-top-fab { right: 14px; bottom: 16px; padding: 10px 14px; } }
+
         /* Share menu */
         .item-actions button.share-btn:hover { background: #e0e7ff; color: #4f46e5; }
         .share-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
@@ -1592,6 +1608,8 @@
     </style>
 </head>
 <body>
+    <button type="button" class="to-top-fab" id="toTopFab" title="Back to the top and the new-note box" aria-label="Back to top and the new-note box">↑ New note</button>
+
     <!-- Outline sidebar -->
     <aside class="outline-sidebar" id="outlineSidebar" aria-label="Outline of all notes" aria-hidden="true">
         <div class="outline-head">
@@ -3646,12 +3664,41 @@
                 : '.item[data-id="' + itemId + '"]';
             const el = itemsList.querySelector(sel);
             if (!el) return false;
-            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            if (!replyId) {
+                // New notes go to the TOP of the list window. The list is its own scrolling box, so
+                // scroll that box (not the page). If there is not enough content below the note to
+                // lift it to the top (e.g. it is the last note), add just enough empty space below.
+                const cur = parseFloat(itemsList.style.paddingBottom) || 0;
+                const listTop = itemsList.getBoundingClientRect().top;
+                const target = itemsList.scrollTop + (el.getBoundingClientRect().top - listTop);
+                const maxWithoutSpacer = itemsList.scrollHeight - cur - itemsList.clientHeight;
+                itemsList.style.paddingBottom = Math.max(0, Math.ceil(target - maxWithoutSpacer)) + 'px';
+                itemsList.scrollTo({ top: target, behavior: 'smooth' });
+            } else {
+                // Replies are only brought into view (the parent note stays visible).
+                el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
             el.classList.remove('flash-new');
             void el.offsetWidth;
             el.classList.add('flash-new');
             return true;
         }
+
+        // ---- Floating button: jump back to the top / the new-note box ----
+        const toTopFab = document.getElementById('toTopFab');
+        function updateToTopFab() {
+            const scrolled = itemsList.scrollTop > 120 || window.scrollY > 200;
+            toTopFab.classList.toggle('show', scrolled);
+        }
+        itemsList.addEventListener('scroll', updateToTopFab, { passive: true });
+        window.addEventListener('scroll', updateToTopFab, { passive: true });
+        window.addEventListener('resize', updateToTopFab);
+        toTopFab.addEventListener('click', () => {
+            itemsList.scrollTo({ top: 0, behavior: 'smooth' });
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            setTimeout(() => { try { itemInput.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }, 350);
+        });
+        setTimeout(updateToTopFab, 0);
 
         // ---- Long-entry clamping (collapse to a few lines + Show more/less) ----
         const expandedTexts = new Set(); // keys: itemId or itemId:replyId
