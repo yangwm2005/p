@@ -914,6 +914,11 @@
             .outline-sidebar { width: min(86vw, 330px); }
         }
 
+        /* New-entry confirmation flash */
+        .item.flash-new, .reply.flash-new { animation: newEntryFlash 2.2s ease; }
+        @keyframes newEntryFlash {
+            0%, 45% { background: #dcfce7; box-shadow: 0 0 0 2px #86efac; }
+        }
         /* Share menu */
         .item-actions button.share-btn:hover { background: #e0e7ff; color: #4f46e5; }
         .share-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
@@ -3634,6 +3639,20 @@
             setTimeout(renderOutline, 0);
         }
 
+        // ---- After adding a note/reply: scroll to it and flash it so you can see it landed ----
+        function revealNewEntry(itemId, replyId) {
+            const sel = replyId
+                ? '.item[data-id="' + itemId + '"] .reply[data-reply-id="' + replyId + '"]'
+                : '.item[data-id="' + itemId + '"]';
+            const el = itemsList.querySelector(sel);
+            if (!el) return false;
+            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            el.classList.remove('flash-new');
+            void el.offsetWidth;
+            el.classList.add('flash-new');
+            return true;
+        }
+
         // ---- Long-entry clamping (collapse to a few lines + Show more/less) ----
         const expandedTexts = new Set(); // keys: itemId or itemId:replyId
         function applyClamping() {
@@ -4041,11 +4060,13 @@
             collapsedItems.delete(itemId);
             saveCollapseState();
             renderItems();
+            const newReplyShown = revealNewEntry(itemId, newReply.id);
             try {
                 await itemsCollectionRef().doc(itemId).update({
                     replies: updatedReplies,
                     updatedAt: now,
                 });
+                if (newReplyShown) showCalToast('✓ Reply added & saved');
             } catch (error) {
                 console.error('Error posting reply:', error);
                 alert('Could not post reply. Check your connection.');
@@ -4283,8 +4304,9 @@
             manuallyResized = false;
             itemInput.style.height = '';
             autoResizeInput();
-            itemInput.focus();
+            itemInput.focus({ preventScroll: true });
             itemInput.selectionStart = itemInput.selectionEnd = itemInput.value.length;
+            const newItemShown = revealNewEntry(newDocRef.id);
 
             try {
                 await newDocRef.set({
@@ -4296,6 +4318,7 @@
                     updatedAt: now,
                     replies: [],
                 });
+                showCalToast(newItemShown ? '✓ Note added & saved' : '✓ Note saved — hidden by the current filter / Hide done');
             } catch (error) {
                 console.error('Error adding item:', error);
                 alert('Could not add item. Check your connection.');
