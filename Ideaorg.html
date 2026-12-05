@@ -413,7 +413,7 @@ mark.hl-y{background:#fff0a0}mark.hl-g{background:#c9efd2}mark.hl-p{background:#
       <input type="file" id="importFile" accept="application/json" hidden>
       <div class="status" id="saveStatus">Saved locally in this browser</div>
     </div>
-    <div class="app-foot">Copyright © 2026 Dr. Wen-Ming Yang. All Rights Reserved.<br>Ideaorg-v28</div>
+    <div class="app-foot">Copyright © 2026 Dr. Wen-Ming Yang. All Rights Reserved.<br>Ideaorg-v29</div>
   </aside>
 
   <section class="panel middle">
@@ -2598,7 +2598,8 @@ function cloudStatus(state,msg){
   el.textContent=!CL.user&&state!=='error'&&state!=='off'?'☁️ Not signed in · notes stay on this device'
     :state==='loading'?'☁️ Loading from cloud…'
     :state==='pending'?'🟡 Saving to cloud…'
-    :state==='synced'?`🟢 Synced · ${n} note${n!==1?'s':''}`
+    :state==='cache'?'🟡 Waiting for the cloud server… (if this stays, press Sync now)'
+    :state==='synced'?`🟢 Synced ${CL.at||''} · ${n} here · ${CL.cloudN==null?'?':CL.cloudN} in cloud`
     :state==='error'?'🔴 '+(msg||'Cloud error — will retry')
     :state==='off'?'☁️ '+(msg||'Not signed in · notes stay on this device')
     :'☁️ Not signed in · notes stay on this device';
@@ -2606,7 +2607,7 @@ function cloudStatus(state,msg){
 function cloudUI(){
   const u=CL.user;
   $('cloudSignIn').hidden=!!u;$('cloudUserBox').hidden=!u;$('cloudNow').hidden=!u;
-  if(u){const full=u.displayName||u.email||'Signed in';$('cloudName').textContent=full.split(/[\s@]/)[0];$('cloudName').title=full;
+  if(u){const full=u.displayName||u.email||'Signed in';$('cloudName').textContent=full.split(/[\s@]/)[0];$('cloudName').title=full;$('cloudName').textContent=(u.email||full);
     $('cloudAvatar').src=u.photoURL||'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';}
 }
 function cloudInit(){
@@ -2618,11 +2619,20 @@ function cloudInit(){
     catch(e){const c=e&&e.code?e.code:'';if(!['auth/popup-closed-by-user','auth/cancelled-popup-request','auth/popup-blocked'].includes(c))alert('Sign-in failed: '+(e.message||c)+(c==='auth/unauthorized-domain'?'\n\nAdd this site’s address under Firebase → Authentication → Settings → Authorized domains.':''));}
   };
   $('cloudOut').onclick=()=>{if(!CL.user)return;cloudUnsub();clearTimeout(CL.nullTimer);CL.auth.signOut().catch(()=>{}).then(()=>{CL.user=null;cloudUI();cloudStatus('off');});};
-  $('cloudNow').onclick=()=>{if(!CL.user)return;if(!CL.loaded){toast('Still loading from the cloud…');return;}clearTimeout(CL.timer);CL.pushed.clear();CL.settingsPushed=-1;cloudPush().then(()=>toast('Synced.'));};
+  $('cloudNow').onclick=async()=>{
+    if(!CL.user)return;
+    toast('Syncing…');
+    try{const snap=await colRef().get({source:'server'});cloudApply(snap);}
+    catch(e){const c=e&&e.code||'';alert('Could not read from the cloud ('+(c||e.message)+').\n\n'+(c==='permission-denied'?'The Firestore rules do not allow this account to read users/{uid}/knowledge_garden. Update the rules in Firebase Console → Firestore → Rules.':'Check the internet connection and try again.'));cloudStatus('error',c==='permission-denied'?'Permission denied — update the Firestore rules':'Cannot reach the cloud');return;}
+    clearTimeout(CL.timer);CL.settingsPushed=-1;
+    await cloudPush();
+    toast('Synced · '+notes.length+' here · '+(CL.cloudN==null?'?':CL.cloudN)+' in cloud');
+  };
   try{
     if(typeof firebase==='undefined')throw new Error('Firebase SDK not loaded');
     let app;try{app=firebase.app('knowledge-garden');}catch(e){app=firebase.initializeApp(FB_CONFIG,'knowledge-garden');}
     CL.auth=firebase.auth(app);CL.db=firebase.firestore(app);
+    try{CL.db.settings({experimentalAutoDetectLongPolling:true,merge:true});}catch(e){}
     try{CL.auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(()=>{});}catch(e){}
     CL.auth.onAuthStateChanged(u=>{
       if(u){clearTimeout(CL.nullTimer);const first=!CL.user;CL.user=u;cloudUI();if(first||!CL.unsub)cloudSubscribe();}
@@ -2634,7 +2644,7 @@ function cloudInit(){
 function cloudUnsub(){if(CL.unsub){try{CL.unsub();}catch(e){}CL.unsub=null;}CL.loaded=false;CL.pushed=new Map();CL.tombRemote=new Set();CL.gotSettings=false;}
 function cloudSubscribe(){
   cloudUnsub();cloudStatus('loading');
-  CL.unsub=colRef().onSnapshot(snap=>{
+  CL.unsub=colRef().onSnapshot({includeMetadataChanges:true},snap=>{
     try{cloudApply(snap);}catch(e){console.error('cloud apply',e);cloudStatus('error',e.message);}
   },err=>{
     console.error('Firestore listener',err);
@@ -2691,8 +2701,10 @@ function cloudApply(snap){
   }
   if(changed){try{localStorage.setItem(KEY,JSON.stringify(notes));}catch(e){}}
   if(changed||settings)cloudRefresh(touched);
-  const pend=snap.metadata&&snap.metadata.hasPendingWrites;
-  cloudStatus(pend?'pending':'synced');
+  const pend=snap.metadata&&snap.metadata.hasPendingWrites,fc=snap.metadata&&snap.metadata.fromCache;
+  try{CL.cloudN=(snap.docs||[]).filter(d=>d.id!=='__settings__'&&!(d.data()||{}).del).length;}catch(e){}
+  if(!fc)CL.at=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  cloudStatus(pend?'pending':fc?'cache':'synced');
   cloudSchedule();
 }
 function cloudRefresh(touched){
