@@ -413,7 +413,7 @@ mark.hl-y{background:#fff0a0}mark.hl-g{background:#c9efd2}mark.hl-p{background:#
       <input type="file" id="importFile" accept="application/json" hidden>
       <div class="status" id="saveStatus">Saved locally in this browser</div>
     </div>
-    <div class="app-foot">Copyright © 2026 Dr. Wen-Ming Yang. All Rights Reserved.<br>Ideaorg-v29</div>
+    <div class="app-foot">Copyright © 2026 Dr. Wen-Ming Yang. All Rights Reserved.<br>Ideaorg-v30</div>
   </aside>
 
   <section class="panel middle">
@@ -2624,9 +2624,15 @@ function cloudInit(){
     toast('Syncing…');
     try{const snap=await colRef().get({source:'server'});cloudApply(snap);}
     catch(e){const c=e&&e.code||'';alert('Could not read from the cloud ('+(c||e.message)+').\n\n'+(c==='permission-denied'?'The Firestore rules do not allow this account to read users/{uid}/knowledge_garden. Update the rules in Firebase Console → Firestore → Rules.':'Check the internet connection and try again.'));cloudStatus('error',c==='permission-denied'?'Permission denied — update the Firestore rules':'Cannot reach the cloud');return;}
-    clearTimeout(CL.timer);CL.settingsPushed=-1;
-    await cloudPush();
-    toast('Synced · '+notes.length+' here · '+(CL.cloudN==null?'?':CL.cloudN)+' in cloud');
+    clearTimeout(CL.timer);CL.settingsPushed=-1;CL.pushed.clear();
+    let waited=0;while(CL.busy&&waited<20){await new Promise(r=>setTimeout(r,500));waited++;}
+    const ok=await cloudPush();
+    if(!ok){alert('Upload to the cloud failed: '+(CL.lastErr||'could not start (still loading?)')+'\n\nIf this says permission-denied, update the Firestore rules in Firebase Console to allow signed-in users to read/write users/{uid}/…');return;}
+    let cnt=-1;
+    try{const v=await colRef().get({source:'server'});cnt=v.docs.filter(d=>d.id!=='__settings__'&&!(d.data()||{}).del).length;CL.cloudN=cnt;cloudStatus('synced');}
+    catch(e){alert('Uploaded, but could not verify in the cloud: '+(e.code||e.message));return;}
+    if(cnt<notes.length)alert('Warning: this computer has '+notes.length+' notes but the cloud server holds only '+cnt+'.\n\nPlease tell Claude this message (signed in as '+(CL.user.email||CL.user.uid)+').');
+    else toast('Synced and verified · '+notes.length+' here · '+cnt+' in cloud');
   };
   try{
     if(typeof firebase==='undefined')throw new Error('Firebase SDK not loaded');
@@ -2725,8 +2731,8 @@ function cloudRefresh(touched){
   toast('Updated from the cloud.');
 }
 async function cloudPush(){
-  if(!CL.ready||!CL.user||!CL.loaded||CL.busy)return;
-  CL.busy=true;
+  if(!CL.ready||!CL.user||!CL.loaded||CL.busy)return false;
+  CL.busy=true;CL.lastErr='';
   try{
     cloudMark();
     const col=colRef(),ops=[];
@@ -2742,11 +2748,11 @@ async function cloudPush(){
         part.forEach(o=>{if(o.tomb)CL.tombRemote.add(o.id);else if(o.settings)CL.settingsPushed=o.data.mod;else CL.pushed.set(o.id,o.sg);});
       }
     }
-    cloudStatus('synced');
+    cloudStatus('synced');return true;
   }catch(e){
-    console.error('cloud push',e);
+    console.error('cloud push',e);CL.lastErr=(e&&(e.code||e.message))||'unknown';
     cloudStatus('error',e&&e.code==='permission-denied'?'Permission denied — update the Firestore rules (see help)':'Could not save to the cloud — will retry');
-    setTimeout(()=>{CL.again=false;cloudSchedule();},15000);
+    setTimeout(()=>{CL.again=false;cloudSchedule();},15000);return false;
   }finally{
     CL.busy=false;if(CL.again){CL.again=false;cloudSchedule();}
   }
