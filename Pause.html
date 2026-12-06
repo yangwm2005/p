@@ -291,6 +291,11 @@
             gap: 4px;
         }
         .dial-btn:hover { background: var(--accent-hover); }
+        .dial-btn.pause { background: #f59e0b; }
+        .dial-btn.pause:hover { background: #d97706; }
+        .dial-btn.pause.resume { background: #10b981; }
+        .dial-btn.pause.resume:hover { background: #059669; }
+        .focus-dial.paused #dial-center-label { color: #f59e0b !important; }
         .dial-btn.stop { background: var(--danger); }
         .dial-btn.stop:hover { background: #dc2626; }
         .dial-btn.step {
@@ -1510,6 +1515,7 @@
             <div class="focus-dial-controls">
                 <button class="dial-btn step" id="dial-minus-btn" onclick="dialStep(-5, event)" title="−5 min (hold Shift for −1)">−5</button>
                 <button class="dial-btn" id="dial-start-btn" onclick="dialStart()">▶ Start</button>
+                <button class="dial-btn pause" id="dial-pause-btn" onclick="togglePause()" style="display:none" title="Take a break: the countdown and the elapsed time both freeze until you resume">⏸ Pause</button>
                 <button class="dial-btn step" id="dial-plus-btn" onclick="dialStep(5, event)" title="+5 min (hold Shift for +1). While running or in overtime this extends the block and the timing keeps going.">+5</button>
                 <button class="chime-toggle" id="dial-chime-toggle" onclick="dialToggleSound()" title="Warning alarm when time is up">
                     <span class="chime-icon" id="dial-chime-icon">🔕</span>
@@ -1945,19 +1951,20 @@
     // TIMER SESSION: starts when the dial's Start is pressed and keeps counting
     // (also after the dial finishes) until Save Log is pressed.
     // ============================================================
-    const SESSION = { startTs: null, ticker: null };
+    const SESSION = { startTs: null, ticker: null, pausedMs: 0 };
+    const SESSION_PAUSE_KEY = 'thepause_session_paused';
     const SESSION_KEY = 'thepause_session_start';
 
     function loadSession() {
         try {
             const v = parseInt(localStorage.getItem(SESSION_KEY), 10);
-            if (v && v <= Date.now() && Date.now() - v < 24 * 3600 * 1000) SESSION.startTs = v;
+            if (v && v <= Date.now() && Date.now() - v < 24 * 3600 * 1000) { SESSION.startTs = v; SESSION.pausedMs = parseInt(localStorage.getItem(SESSION_PAUSE_KEY), 10) || 0; }
         } catch (e) {}
     }
     function persistSession() {
         try {
-            if (SESSION.startTs) localStorage.setItem(SESSION_KEY, String(SESSION.startTs));
-            else localStorage.removeItem(SESSION_KEY);
+            if (SESSION.startTs) { localStorage.setItem(SESSION_KEY, String(SESSION.startTs)); localStorage.setItem(SESSION_PAUSE_KEY, String(Math.round(SESSION.pausedMs || 0))); }
+            else { localStorage.removeItem(SESSION_KEY); localStorage.removeItem(SESSION_PAUSE_KEY); }
         } catch (e) {}
     }
     function formatClock(ms) {
@@ -1972,7 +1979,8 @@
     // "09:10–09:55 · ⏱ 45m" for entries saved from a timer session, else just the saved time
     function entryTimeLabel(log) {
         if (typeof log.startTs === 'number' && typeof log.timestamp === 'number' && log.timestamp - log.startTs >= 60000) {
-            return hhmm(log.startTs) + '–' + log.time + ' · ⏱ ' + formatDuration(log.timestamp - log.startTs);
+            const pz = (typeof log.pausedMs === 'number' && log.pausedMs >= 1000) ? log.pausedMs : 0;   // start was moved later by the pause; show the real start
+            return hhmm(log.startTs - pz) + '–' + log.time + ' · ⏱ ' + formatDuration(log.timestamp - log.startTs) + (pz ? ' · ⏸ ' + formatDuration(pz) + ' break' : '');
         }
         return log.time;
     }
@@ -1990,7 +1998,9 @@
         updateSessionUI();
     }
     function sessionClear() {
+        if (typeof pauseEnd === 'function' && PAUSE.on) { PAUSE.on = false; if (PAUSE.iv) { clearInterval(PAUSE.iv); PAUSE.iv = null; } const dl = document.getElementById('focus-dial'); if (dl) dl.classList.remove('paused'); }
         SESSION.startTs = null;
+        SESSION.pausedMs = 0;
         FOCUS_STATE.overtime = false;
         persistSession();
         if (SESSION.ticker) { clearInterval(SESSION.ticker); SESSION.ticker = null; }
@@ -2246,6 +2256,7 @@
             if (FOCUS_STATE.running) { el.textContent = '⏱ Elapsed ' + formatClock(Date.now() - (SESSION.startTs || FOCUS_STATE.startTs || Date.now())); el.classList.add('show'); }
             else { el.textContent = ''; el.classList.remove('show'); }
         }
+        syncPauseUI();
         updateStepButtons();
         updateTabTitle();
     }
@@ -2401,6 +2412,56 @@
             else if (SESSION.startTs) FOCUS_STATE.overtime = true;   // the block ended while you were away: still timing = overtime
         } catch (e) {}
     }
+    // ---- Pause / break: freezes the countdown AND the elapsed time; the break is not counted ----
+    var PAUSE = { on: false, since: 0, last: 0, iv: null };
+    function pauseShift(d) {
+        if (FOCUS_STATE.endAt) FOCUS_STATE.endAt += d;
+        if (FOCUS_STATE.startTs) FOCUS_STATE.startTs += d;
+        if (SESSION.startTs) { SESSION.startTs += d; SESSION.pausedMs = (SESSION.pausedMs || 0) + d; }
+    }
+    window.togglePause = function () {
+        if (!PAUSE.on) {
+            if (!FOCUS_STATE.running && !SESSION.startTs) return;
+            PAUSE.on = true; PAUSE.since = PAUSE.last = Date.now();
+            PAUSE.iv = setInterval(function () {
+                const now = Date.now(), d = now - PAUSE.last; PAUSE.last = now;
+                pauseShift(d);
+                persistFocusRun();
+                if (Math.floor(now / 1000) !== PAUSE.sec) { PAUSE.sec = Math.floor(now / 1000); persistSession(); }
+                updateDialUI();
+            }, 250);
+        } else {
+            pauseEnd();
+        }
+        updateDialUI();
+    };
+    function pauseEnd() {
+        if (!PAUSE.on) return;
+        if (PAUSE.iv) { clearInterval(PAUSE.iv); PAUSE.iv = null; }
+        pauseShift(Date.now() - PAUSE.last);
+        PAUSE.on = false;
+        FOCUS_STATE.lastTickSec = null;
+        persistFocusRun(); persistSession();
+        const dial = document.getElementById('focus-dial');
+        if (dial) dial.classList.remove('paused');
+    }
+    function syncPauseUI() {
+        const dial = document.getElementById('focus-dial');
+        const b = document.getElementById('dial-pause-btn');
+        const active = FOCUS_STATE.running || !!SESSION.startTs;
+        if (PAUSE.on && !active) pauseEnd();
+        if (b) {
+            b.style.display = active ? 'flex' : 'none';
+            b.textContent = PAUSE.on ? '▶ Resume' : '⏸ Pause';
+            b.classList.toggle('resume', PAUSE.on);
+        }
+        if (dial) dial.classList.toggle('paused', PAUSE.on);
+        if (PAUSE.on) {
+            const sub = document.getElementById('dial-center-sub');
+            if (sub) sub.textContent = '⏸ ' + formatClock(Date.now() - PAUSE.since);
+        }
+    }
+
     window.dialStart = function (resume) {
         if (FOCUS_STATE.running) return;
         const isResume = !!(resume && resume.__resume === true);
@@ -2559,7 +2620,7 @@
         beepAt(ctx, ctx.currentTime, 150, 0.12, 0.08, 'sine');
     }
     function overtimeTickIfNeeded() {
-        if (FOCUS_STATE.tickOn && FOCUS_STATE.overtime && !FOCUS_STATE.running && SESSION.startTs) playOvertimeTick();
+        if (!PAUSE.on && FOCUS_STATE.tickOn && FOCUS_STATE.overtime && !FOCUS_STATE.running && SESSION.startTs) playOvertimeTick();
     }
     // Warning alarm: three bursts of three beeps (~3 s).
     function playWarning() {
@@ -2574,7 +2635,7 @@
         }
     }
     function tickIfNeeded(endAt) {
-        if (!FOCUS_STATE.tickOn || !endAt) return;
+        if (PAUSE.on || !FOCUS_STATE.tickOn || !endAt) return;
         const secsLeft = Math.ceil((endAt - Date.now()) / 1000);
         if (secsLeft > 0 && secsLeft !== FOCUS_STATE.lastTickSec) {
             FOCUS_STATE.lastTickSec = secsLeft;
@@ -3974,6 +4035,12 @@
     // ---- Timer status: browser-tab title + small floating mini window ----
     const BASE_TITLE = 'The Pause';
     function currentStatus() {
+        if (PAUSE.on) {
+            const brk = formatClock(Date.now() - PAUSE.since);
+            const since = SESSION.startTs || FOCUS_STATE.startTs || Date.now();
+            const t = (FOCUS_STATE.running && FOCUS_STATE.endAt) ? formatClock(Math.ceil(Math.max(0, FOCUS_STATE.endAt - Date.now()) / 1000) * 1000) : formatClock(Date.now() - since);
+            return { icon: '⏸', time: t, sub: 'paused ' + brk, label: 'paused · break', color: '#f59e0b' };
+        }
         if (FOCUS_STATE.running && FOCUS_STATE.endAt) {
             const left = Math.max(0, FOCUS_STATE.endAt - Date.now());
             const since = SESSION.startTs || FOCUS_STATE.startTs || Date.now();
@@ -4275,7 +4342,8 @@
             timestamp: Date.now(),
             text: cleanText,
             project: project,
-            startTs: SESSION.startTs || undefined
+            startTs: SESSION.startTs || undefined,
+            pausedMs: (SESSION.startTs && SESSION.pausedMs >= 1000) ? Math.round(SESSION.pausedMs) : undefined
         });
         const wasReflection = reflectionMode;
         const wasOffice = officeMode;
@@ -5934,7 +6002,7 @@
     let calEntryIndex = null;
     function entryTimeRange(log) {
         if (typeof log.startTs === 'number' && log.timestamp - log.startTs >= 60000) {
-            return { start: log.startTs, end: log.timestamp, timer: true };
+            return { start: log.startTs - ((typeof log.pausedMs === 'number') ? log.pausedMs : 0), end: log.timestamp, timer: true };
         }
         return { start: log.timestamp, end: log.timestamp + 30 * 60000, timer: false };   // no timer: 30 min from the saved time
     }
