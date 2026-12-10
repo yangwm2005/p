@@ -767,6 +767,24 @@
         .edit-time-row label { display: flex; align-items: center; gap: 4px; }
         .edit-time-row input { width: auto; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; font-size: 0.82rem; background: var(--bg, #fff); color: inherit; }
         .edit-time-row input.edit-dur { width: 64px; }
+        .edit-size-row { display: flex; gap: 6px; justify-content: flex-end; margin-bottom: 4px; }
+        .edit-size-row button { padding: 3px 10px; font-size: 0.74rem; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); border-radius: 999px; cursor: pointer; }
+        .edit-size-row button:hover, .edit-size-row button.active { border-color: var(--accent); color: var(--accent); }
+        .edit-fv-title { display: none; }
+        .log-edit-area.expanded .ol-editor, .log-edit-area.expanded textarea { height: 340px; }
+        body.edit-focus-on { overflow: hidden; }
+        .log-item.editing:has(.log-edit-area.focus-edit) { animation: none; transform: none; }
+        .log-edit-area.focus-edit {
+            position: fixed; inset: 0; z-index: 1000; margin: 0; width: auto; background: var(--surface);
+            overflow-y: auto; display: flex; flex-direction: column; align-items: center; padding: 18px 24px 24px;
+        }
+        .log-item.editing .log-edit-area.focus-edit { display: flex; }
+        .log-edit-area.focus-edit > * { width: 100%; max-width: 860px; }
+        .log-edit-area.focus-edit .edit-fv-title { display: block; margin-bottom: 12px; padding: 7px 14px; background: #0f172a; color: #e2e8f0; border-radius: 999px; font-size: 0.8rem; }
+        .log-edit-area.focus-edit .ol-editor, .log-edit-area.focus-edit textarea {
+            flex: 1 1 auto; height: auto !important; min-height: 55vh; resize: none; font-size: 1.1rem; line-height: 1.75; padding: 20px 22px;
+        }
+        @media (max-width: 600px) { .log-edit-area.focus-edit { padding: 10px 12px 16px; } }
         .log-item.editing .log-content { display: none; }
         .log-item.editing .log-header-row { display: none; }
         .log-item.editing .log-edit-area { display: block; }
@@ -3403,6 +3421,23 @@
         syncAllToggleBtn();
     }
 
+    // formatting toolbar for the edit box of a saved entry (same buttons as the new-entry box)
+    function editFmtBarHtml(index) {
+        const T = "document.getElementById('edit-textarea-" + index + "')";
+        const f = function (k, c) { return 'fmtApply(\'' + k + '\',' + (c ? '\'' + c + '\'' : 'undefined') + ',' + T + ')'; };
+        const fg = [['red', '#dc2626', 'Red'], ['blue', '#2563eb', 'Blue'], ['green', '#16a34a', 'Green'], ['purple', '#9333ea', 'Purple']];
+        const bg = [['yellow', '#fef08a'], ['green', '#bbf7d0'], ['pink', '#fbcfe8'], ['blue', '#bfdbfe'], ['orange', '#fed7aa']];
+        return '<div class="fmt-bar" onmousedown="event.preventDefault()">' +
+            '<button type="button" onclick="' + f('bold') + '" title="Bold (Ctrl+B)"><b>B</b></button>' +
+            '<button type="button" onclick="' + f('italic') + '" title="Italic (Ctrl+I)"><i>I</i></button>' +
+            '<button type="button" onclick="' + f('hl') + '" title="Highlight" style="background:#fef08a">🖍</button>' +
+            '<span class="fmt-sep"></span><span class="fmt-lbl">Text</span>' +
+            fg.map(function (c) { return '<button type="button" class="fmt-fg" style="color:' + c[1] + '" onclick="' + f('fg', c[0]) + '" title="' + c[2] + ' text">A</button>'; }).join('') +
+            '<span class="fmt-sep"></span><span class="fmt-lbl">Background</span>' +
+            bg.map(function (c) { return '<button type="button" class="fmt-sw" style="background:' + c[1] + '" onclick="' + f('bg', c[0]) + '" title="' + c[0] + ' background"></button>'; }).join('') +
+            '<span class="fmt-sep"></span><button type="button" onclick="' + f('clear') + '" title="Remove formatting from the selected text">✕ Clear</button></div>';
+    }
+
     function renderLogItem(log, index, opts) {
         const logDiv = document.createElement('div');
         logDiv.className = 'log-item';
@@ -3433,6 +3468,11 @@
             </div>
             <div class="log-content">${safeText}</div>
             <div class="log-edit-area">
+                <div class="edit-fv-title">✍ Editing entry · press Esc or "Exit focus view" to go back</div>
+                <div class="edit-size-row">
+                    <button type="button" class="edit-expand-btn" onclick="toggleEditExpand(${index})" title="Make the edit box taller">⤢ Expand</button>
+                    <button type="button" class="edit-focus-btn" onclick="toggleEditFocus(${index})" title="Full-screen editing (Esc to exit)">🎯 Focus view</button>
+                </div>
                 <div class="project-input-wrapper">
                     <label>📁</label>
                     <input type="text" id="edit-project-${index}" value="${safeProject}" list="project-list" spellcheck="false">
@@ -3442,6 +3482,7 @@
                     <label>■ End <input type="time" id="edit-end-${index}" value="${editEndVal(log)}" oninput="syncEditTimes(${index}, 'end')"></label>
                     <label>⏱ Duration <input type="number" class="edit-dur" min="0" step="1" id="edit-dur-${index}" value="${editDurVal(log)}" placeholder="none" oninput="syncEditTimes(${index}, 'dur')"> min</label>
                 </div>
+                ${editFmtBarHtml(index)}
                 <textarea id="edit-textarea-${index}" spellcheck="false">${rawText}</textarea>
                 <div class="log-edit-actions">
                     <button class="btn-cancel" onclick="cancelInlineEdit(${index})">Cancel</button>
@@ -3491,15 +3532,44 @@
             textarea.setSelectionRange(textarea.value.length, textarea.value.length);
         }
     }
+    window.toggleEditExpand = function (index) {
+        const item = document.getElementById(`log-item-${index}`);
+        const area = item && item.querySelector('.log-edit-area');
+        if (!area) return;
+        const on = area.classList.toggle('expanded');
+        const b = area.querySelector('.edit-expand-btn');
+        if (b) { b.textContent = on ? '⤡ Collapse' : '⤢ Expand'; b.classList.toggle('active', on); }
+    };
+    window.toggleEditFocus = function (index) {
+        const item = document.getElementById(`log-item-${index}`);
+        const area = item && item.querySelector('.log-edit-area');
+        if (!area) return;
+        const on = area.classList.toggle('focus-edit');
+        document.body.classList.toggle('edit-focus-on', on);
+        const b = area.querySelector('.edit-focus-btn');
+        if (b) { b.textContent = on ? '✕ Exit focus view' : '🎯 Focus view'; b.classList.toggle('active', on); }
+        const ta = area.querySelector('textarea');
+        if (on && ta) { const ed = ta._ed || ta; try { ed.focus(); } catch (e) {} }
+        else if (item) { try { item.scrollIntoView({ block: 'center' }); } catch (e) {} }
+    };
+    function exitEditFocus() {
+        document.querySelectorAll('.log-edit-area.focus-edit').forEach(function (a) {
+            a.classList.remove('focus-edit');
+            const b = a.querySelector('.edit-focus-btn'); if (b) { b.textContent = '🎯 Focus view'; b.classList.remove('active'); }
+        });
+        document.body.classList.remove('edit-focus-on');
+    }
     function cancelInlineEdit(index) {
+        exitEditFocus();
         const item = document.getElementById(`log-item-${index}`);
         if (item) item.classList.remove('editing');
     }
-    function saveInlineEdit(index) {
+    function saveInlineEdit(index) { _saveInlineEditCore(index); if (!document.querySelector('.log-item.editing .log-edit-area.focus-edit')) exitEditFocus(); }
+    function _saveInlineEditCore(index) {
         const textarea = document.getElementById(`edit-textarea-${index}`);
         const projectInput = document.getElementById(`edit-project-${index}`);
         if (!textarea || !projectInput) return;
-        const newText = textarea.value;
+        const newText = entryRich(textarea);
         const newProject = projectInput.value.trim() || DEFAULT_PROJECT;
         if (!newText.trim()) { alert("Log cannot be empty."); return; }
         const lg = logs[index];
@@ -4201,8 +4271,8 @@
         ed.dispatchEvent(new Event('input', { bubbles: true }));
     }
     // ---- Formatting toolbar: wraps the selected text in markers (works in the new-log box) ----
-    window.fmtApply = function (kind, color) {
-        const ta = document.getElementById('entry-text');
+    window.fmtApply = function (kind, color, target) {
+        const ta = target || document.getElementById('entry-text');
         if (!ta) return;
         if (ta._ed) { fmtApplyLive(ta._ed, kind, color); return; }
         const text = ta.value;
@@ -4255,9 +4325,9 @@
     document.addEventListener('keydown', function (e) {
         if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
         const t = (e.target && e.target._ta) || e.target;
-        if (!t || t.id !== 'entry-text') return;
-        if (e.key === 'b' || e.key === 'B') { e.preventDefault(); fmtApply('bold'); }
-        else if (e.key === 'i' || e.key === 'I') { e.preventDefault(); fmtApply('italic'); }
+        if (!t || !(t.id === 'entry-text' || /^edit-textarea-/.test(t.id || ''))) return;
+        if (e.key === 'b' || e.key === 'B') { e.preventDefault(); fmtApply('bold', undefined, t); }
+        else if (e.key === 'i' || e.key === 'I') { e.preventDefault(); fmtApply('italic', undefined, t); }
     });
 
     // ---- Focus view: full-screen writing ----
@@ -5344,6 +5414,7 @@
     // ============================================================
     document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape') {
+            if (document.querySelector('.log-edit-area.focus-edit')) { exitEditFocus(); return; }
             if (FOCUS_VIEW) { const m = document.querySelector('.modal.show, .modal-overlay.show'); if (!m) { toggleFocusView(); return; } }
             const pop = document.getElementById('block-detail-popover');
             if (pop) { pop.remove(); currentPopoverContext = null; return; }
