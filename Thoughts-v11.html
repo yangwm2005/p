@@ -5586,7 +5586,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.10 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.11 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -10058,7 +10058,7 @@ function insertNewCheckboxLine(currentLine) {
 (function(){
  var CLIENT_ID='663058774385-0209ekni5vchpbf9mr3rkofd369hrhr3.apps.googleusercontent.com';
  var SCOPE='https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks';
- var token=null,tokenAt=0,client=null,pendingCb=null,gsiLoading=null;
+ var token=null,tokenAt=0,acct=null,client=null,pendingCb=null,gsiLoading=null;
  function ls(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){}return null;}
  function fresh(){return !!token&&Date.now()-tokenAt<50*60*1000;}
  function loadGsi(){
@@ -10067,14 +10067,14 @@ function insertNewCheckboxLine(currentLine) {
   gsiLoading=new Promise(function(res,rej){var s=document.createElement('script');s.src='https://accounts.google.com/gsi/client';s.onload=function(){res();};s.onerror=function(){gsiLoading=null;rej(new Error('Could not load Google sign-in library'));};document.head.appendChild(s);});
   return gsiLoading;
  }
- function connect(){
-  if(fresh())return Promise.resolve();
+ function connect(forceSelect){
+  if(!forceSelect&&fresh())return Promise.resolve();
   return loadGsi().then(function(){return new Promise(function(res,rej){
    client=client||google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPE,
     callback:function(r){if(r&&r.access_token){token=r.access_token;tokenAt=Date.now();ls('gsendAcct','1');pendingCb&&pendingCb.res();}else pendingCb&&pendingCb.rej(new Error((r&&r.error)||'Connection failed'));},
     error_callback:function(e){pendingCb&&pendingCb.rej(new Error(e&&e.type==='popup_failed_to_open'?'Popup blocked — allow popups, then try again':'Connection cancelled'));}});
    pendingCb={res:res,rej:rej};
-   client.requestAccessToken({prompt:ls('gsendAcct')?'':'consent'});
+   client.requestAccessToken({prompt:forceSelect?'select_account consent':(ls('gsendAcct')?'':'consent')});
   });});
  }
  function api(url,opt){
@@ -10112,9 +10112,11 @@ function insertNewCheckboxLine(currentLine) {
    '<label><input type="checkbox" id="gsTask" checked> ✅ Tasks</label><select id="gsTaskSel" '+inp+' disabled><option>(connect first)</option></select>'+
    '<span>Day</span><span><input type="date" id="gsDate" '+inp+'> <button type="button" id="gsToday" style="font-size:12px;">Today</button></span></div>'+
    '<div style="display:flex;gap:8px;margin-top:14px;align-items:center;"><button type="button" id="gsConnect" style="background:#f1f3f6;border:1px solid #d5d9e0;border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer;">🔑 Connect Google</button>'+
+   '<button type="button" id="gsSwitch" style="background:#f1f3f6;border:1px solid #d5d9e0;border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer;" title="Sign in with a different Google account">👤 Use another account</button>'+
    '<button type="button" id="gsSend" style="background:#3E63DD;color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer;" disabled>Send</button>'+
    '<button type="button" id="gsClose" style="margin-left:auto;background:#6c757d;color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer;">Close</button></div>'+
-   '<div id="gsNote" style="font-size:12px;margin-top:8px;min-height:16px;color:#2a7;white-space:pre-wrap;"></div></div>';
+   '<div id="gsAcct" style="font-size:12px;color:#444;margin-top:8px;">'+(acct?'Sending as: <b>'+esc(acct)+'</b>':'Not connected')+'</div>'+
+   '<div id="gsNote" style="font-size:12px;margin-top:6px;min-height:16px;color:#2a7;white-space:pre-wrap;"></div></div>';
   document.body.appendChild(ov);
   var $=function(s){return ov.querySelector(s);},note=$('#gsNote');
   function say(m,bad){note.style.color=bad?'#c33':'#2a7';note.textContent=m;}
@@ -10131,12 +10133,13 @@ function insertNewCheckboxLine(currentLine) {
    say('Loading your calendars and task lists…');
    var errs=[];
    return Promise.all([
-    api('https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=writer&maxResults=250').then(function(j){var it=(j.items||[]).map(function(c){return {id:c.id,name:c.summary+(c.primary?' (primary)':'')};});var pr=(j.items||[]).filter(function(c){return c.primary;})[0];fill($('#gsCalSel'),it,'gsCalId',pr&&pr.id);}).catch(function(e){errs.push('Calendar: '+e.message);}),
-    api('https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100').then(function(j){fill($('#gsTaskSel'),(j.items||[]).map(function(c){return {id:c.id,name:c.title};}),'gsTaskId');}).catch(function(e){errs.push('Tasks: '+e.message);})
+    api('https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=writer&maxResults=250').then(function(j){var it=(j.items||[]).map(function(c){return {id:c.id,name:c.summary+(c.primary?' (primary)':'')};});var pr=(j.items||[]).filter(function(c){return c.primary;})[0];if(pr){acct=pr.id;$('#gsAcct').innerHTML='Sending as: <b>'+esc(acct)+'</b>';}fill($('#gsCalSel'),it,'gsCalId'+'_'+(pr?pr.id:''),pr&&pr.id);}).catch(function(e){errs.push('Calendar: '+e.message);}),
+    api('https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100').then(function(j){fill($('#gsTaskSel'),(j.items||[]).map(function(c){return {id:c.id,name:c.title};}),'gsTaskId_'+(acct||''));}).catch(function(e){errs.push('Tasks: '+e.message);})
    ]).then(function(){$('#gsSend').disabled=false;$('#gsConnect').textContent='🔑 Reconnect';say(errs.length?errs.join('\n'):'Connected. Choose the destination and press Send.',!!errs.length);});
   }
-  function doConnect(){say('Opening Google sign-in…');return connect().then(loadLists).catch(function(e){say(e.message,true);});}
-  $('#gsConnect').onclick=doConnect;
+  function doConnect(force){say('Opening Google sign-in…');if(force){token=null;acct=null;$('#gsAcct').textContent='Not connected';$('#gsSend').disabled=true;}return connect(force).then(loadLists).catch(function(e){say(e.message,true);});}
+  $('#gsConnect').onclick=function(){doConnect(false);};
+  $('#gsSwitch').onclick=function(){doConnect(true);};
   if(fresh())loadLists();
   $('#gsSend').onclick=function(){
    var picked=boxes().filter(function(b){return b.checked;}).map(function(b){return +b.dataset.i;});
@@ -10147,7 +10150,7 @@ function insertNewCheckboxLine(currentLine) {
    var calId=$('#gsCalSel').value,listId=$('#gsTaskSel').value;
    if(wantCal&&$('#gsCalSel').disabled){say('No calendar available — see message above.',true);return;}
    if(wantTask&&$('#gsTaskSel').disabled){say('No task list available — see message above.',true);return;}
-   ls('gsCalOn',wantCal?'1':'0');ls('gsTaskOn',wantTask?'1':'0');if(wantCal)ls('gsCalId',calId);if(wantTask)ls('gsTaskId',listId);
+   ls('gsCalOn',wantCal?'1':'0');ls('gsTaskOn',wantTask?'1':'0');if(wantCal)ls('gsCalId_'+(acct||''),calId);if(wantTask)ls('gsTaskId_'+(acct||''),listId);
    $('#gsSend').disabled=true;
    var okC=0,okT=0,errs=[],chain=Promise.resolve();
    picked.forEach(function(i){
