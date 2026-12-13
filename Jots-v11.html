@@ -2610,7 +2610,7 @@
         // different origin than those apps, add this origin to the OAuth
         // client's "Authorized JavaScript origins" in Google Cloud Console.
         // ===================================================================
-        const GCAL_SCOPE = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks'; // Calendar + Google Tasks
+        const GCAL_SCOPE = 'https://www.googleapis.com/auth/calendar';
         const GCAL_CALENDAR_NAME = 'Cloud Jots';
         const GCAL_CLIENT_ID = '663058774385-0209ekni5vchpbf9mr3rkofd369hrhr3.apps.googleusercontent.com';
         let gcalAccessToken = null;
@@ -3710,17 +3710,80 @@
         setTimeout(updateToTopFab, 0);
 
         // ===================================================================
-        // Google Tasks — send a note to your default "My Tasks" list.
-        // Re-uses the same Google sign-in token as Calendar (which now also
-        // asks for the Tasks permission). Title = first line of the note; the
-        // rest (and sub-items, if included in the Share menu) goes into the
-        // task's notes. Optional due date.
+        // Google Tasks — send a note to a "My Tasks" list of ANY Google account.
+        // Uses its OWN Google token (separate from the Calendar connection), so you
+        // can pick a different account than the one you sign in to the app with,
+        // without touching Calendar. The chosen account is remembered on this
+        // device (as a hint) and can be changed at any time from the Tasks dialog.
+        // Title = first line of the note; the rest (and sub-items, if included in
+        // the Share menu) goes into the task's notes. Optional due date.
         // ===================================================================
+        const GTASKS_SCOPE = 'https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/userinfo.email';
+        const GTASKS_ACCT_KEY = COLLAPSE_KEY + '_tasksAccount';
+        let gtasksClient = null;
+        let gtasksToken = null;
+        let gtasksTokenAt = 0;
+        let gtasksResolver = null;
+        let gtasksEmail = '';
+        try { gtasksEmail = localStorage.getItem(GTASKS_ACCT_KEY) || ''; } catch (e) { /* ignore */ }
+
+        function gtasksFresh() {
+            return !!gtasksToken && (Date.now() - gtasksTokenAt) < 50 * 60 * 1000;
+        }
+        function initTasksClient() {
+            if (gtasksClient) return gtasksClient;
+            if (!window.google || !google.accounts || !google.accounts.oauth2) return null;
+            gtasksClient = google.accounts.oauth2.initTokenClient({
+                client_id: GCAL_CLIENT_ID,
+                scope: GTASKS_SCOPE,
+                callback: async (resp) => {
+                    const done = gtasksResolver; gtasksResolver = null;
+                    if (resp && resp.access_token) {
+                        gtasksToken = resp.access_token;
+                        gtasksTokenAt = Date.now();
+                        try {
+                            const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { 'Authorization': 'Bearer ' + gtasksToken } });
+                            if (r.ok) {
+                                const j = await r.json();
+                                if (j && j.email) {
+                                    gtasksEmail = j.email;
+                                    try { localStorage.setItem(GTASKS_ACCT_KEY, gtasksEmail); } catch (e) { /* ignore */ }
+                                }
+                            }
+                        } catch (e) { /* email is only for display */ }
+                        if (done) done(true);
+                    } else if (done) done(false);
+                },
+                error_callback: (err) => {
+                    const done = gtasksResolver; gtasksResolver = null;
+                    if (done) done(false);
+                },
+            });
+            return gtasksClient;
+        }
+        // Must be called straight from a click (browsers block the Google popup otherwise).
+        function requestTasksToken(forceChoose) {
+            return new Promise((resolve) => {
+                const client = initTasksClient();
+                if (!client) { resolve(false); return; }
+                gtasksResolver = resolve;
+                setTimeout(() => { if (gtasksResolver === resolve) { gtasksResolver = null; resolve(false); } }, 120000);
+                const cfg = (forceChoose || !gtasksEmail) ? { prompt: 'select_account' } : { prompt: '', hint: gtasksEmail };
+                try { client.requestAccessToken(cfg); } catch (e) { gtasksResolver = null; resolve(false); }
+            });
+        }
+
         function showTasksChooser() {
             const today = new Date();
             const tomorrow = new Date(); tomorrow.setDate(today.getDate() + 1);
+            const acct = gtasksEmail
+                ? `Account: <b>${escapeHtml(gtasksEmail)}</b>`
+                : `Account: you'll be asked to choose one`;
             shareBodyEl.innerHTML = `
-                <div style="font-size:0.82rem;color:#475569;margin:0 0 10px;text-align:left">✅ Send to <b>Google Tasks</b> (My Tasks). Due date:</div>
+                <div style="font-size:0.82rem;color:#475569;margin:0 0 4px;text-align:left">✅ Send to <b>Google Tasks</b> (My Tasks)</div>
+                <div style="font-size:0.78rem;color:#64748b;margin:0 0 8px;text-align:left">${acct}</div>
+                <button type="button" class="cal-date-opt-btn" data-gt="account">👤 ${gtasksEmail ? 'Use a different Google account' : 'Choose Google account'}…</button>
+                <div style="font-size:0.78rem;color:#475569;margin:6px 0 8px;text-align:left">Due date:</div>
                 <button type="button" class="cal-date-opt-btn" data-gt="none">No due date</button>
                 <button type="button" class="cal-date-opt-btn" data-gt="today">Today (${ymd(today)})</button>
                 <button type="button" class="cal-date-opt-btn" data-gt="tomorrow">Tomorrow (${ymd(tomorrow)})</button>
@@ -3739,32 +3802,34 @@
             return { title: title.slice(0, 1000), notes: notes.slice(0, 8000) };
         }
         async function sendToGoogleTasks(dueDateStr) {
-            const text = shareText;
-            const { title, notes } = splitTaskText(text);
-            if (!cloudReady) { showCalToast('Cloud sync is unavailable right now.', true); return; }
-            if (!cloudUser) { showCalToast('Please sign in first, then try again.', true); return; }
+            const { title, notes } = splitTaskText(shareText);
+            // Ask for the token first, synchronously from the click, so the account popup is allowed.
+            let ok = true;
+            if (!gtasksFresh()) {
+                showCalToast('🔑 Choose the Google account for Tasks…');
+                ok = await requestTasksToken(false);
+            }
+            if (!ok) { showCalToast('⚠️ Google Tasks not connected — try again and allow access', true); return; }
             closeShareModal();
             showCalToast('📤 Sending to Google Tasks…');
-            const connected = await ensureCalendarConnected();
-            if (!connected) { showCalToast('⚠️ Google not connected — click Connect (bottom of page) first', true); return; }
             const body = { title };
             if (notes) body.notes = notes;
             if (dueDateStr) body.due = dueDateStr + 'T00:00:00.000Z';
             try {
                 const res = await fetch('https://tasks.googleapis.com/tasks/v1/lists/@default/tasks', {
                     method: 'POST',
-                    headers: { 'Authorization': 'Bearer ' + gcalAccessToken, 'Content-Type': 'application/json' },
+                    headers: { 'Authorization': 'Bearer ' + gtasksToken, 'Content-Type': 'application/json' },
                     body: JSON.stringify(body),
                 });
-                if (res.ok) { showCalToast('✅ Added to Google Tasks' + (dueDateStr ? ' (due ' + dueDateStr + ')' : '')); return; }
+                if (res.ok) {
+                    showCalToast('✅ Added to Google Tasks' + (gtasksEmail ? ' (' + gtasksEmail + ')' : '') + (dueDateStr ? ' · due ' + dueDateStr : ''));
+                    return;
+                }
                 let msg = '';
                 try { const j = await res.json(); msg = (j.error && (j.error.message || '')) || ''; } catch (e) { /* ignore */ }
-                if (res.status === 401) {
-                    gcalAccessToken = null; setCalendarConnected(false);
-                    showCalToast('⚠️ Google session expired — try again', true);
-                } else if (res.status === 403 && /scope/i.test(msg)) {
-                    gcalAccessToken = null; setCalendarConnected(false);
-                    showCalToast('⚠️ Tasks permission needed — click Reconnect (bottom of page) and allow Tasks', true);
+                if (res.status === 401 || (res.status === 403 && /scope/i.test(msg))) {
+                    gtasksToken = null;
+                    showCalToast('⚠️ Google session expired or Tasks not allowed — send again to re-connect', true);
                 } else if (res.status === 403 && /(not been used|disabled|accessNotConfigured)/i.test(msg)) {
                     showCalToast('⚠️ Google Tasks API is not enabled in your Google Cloud project', true);
                 } else {
@@ -3776,11 +3841,16 @@
                 showCalToast('⚠️ Google Tasks failed — check your connection', true);
             }
         }
-        shareBodyEl.addEventListener('click', (e) => {
+        shareBodyEl.addEventListener('click', async (e) => {
             const btn = e.target.closest('[data-gt]');
             if (!btn) return;
             const k = btn.dataset.gt;
             if (k === 'back') { openShareModal(shareBackdrop.dataset.itemId); return; }
+            if (k === 'account') {
+                const ok = await requestTasksToken(true);
+                if (ok) showTasksChooser();
+                return;
+            }
             if (k === 'none') { sendToGoogleTasks(null); return; }
             if (k === 'today') { sendToGoogleTasks(ymd(new Date())); return; }
             if (k === 'tomorrow') { const d = new Date(); d.setDate(d.getDate() + 1); sendToGoogleTasks(ymd(d)); return; }
