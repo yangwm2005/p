@@ -5586,7 +5586,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.9 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.10 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -6003,6 +6003,12 @@ function insertNewCheckboxLine(currentLine) {
                 renderRoot(menuRootId, { focusId: n.id, cursorPos: 'keep' });
                 renderMenu();
             }, n.done);
+            menuButton('📅 Send to Google Calendar / Tasks…', function () {
+                const ents = [];
+                const seenN = new Set();
+                targets.forEach(function (t) { (function walk(nd, d) { if (seenN.has(nd)) return; seenN.add(nd); ents.push({ depth: d, text: nd.text || '', checkbox: !!nd.checkbox, done: !!nd.done }); (nd.children || []).forEach(function (c) { walk(c, d + 1); }); })(t, 0); });
+                window.__openGoogleSend(ents, 'Notes');
+            });
             menuButton(n.bold ? 'B Remove bold' : 'B Bold', function () {
                 const v = !n.bold; targets.forEach(function (t) { t.bold = v; });
                 renderRoot(menuRootId, { focusId: n.id, cursorPos: 'keep' });
@@ -9436,6 +9442,7 @@ function insertNewCheckboxLine(currentLine) {
                     '<button type="button" data-t="notes" ' + btn + '>🗒 Apple Notes</button>' +
                     '<button type="button" data-t="reminders" ' + btn + '>✅ Reminders (.ics)</button>' +
                     '</div>' +
+                    '<button type="button" id="sdGoogle" style="width:100%;margin-top:10px;background:#e8f0fe;border:1px solid #b6c8f5;border-radius:8px;padding:9px;font-size:13px;cursor:pointer;color:#1a3fa0;">📅 Google Calendar / Tasks…</button>' +
                     '<div style="display:flex;gap:8px;margin-top:12px;"><button type="button" data-t="copy" ' + btn + ' style="flex:1;background:#f1f3f6;border:1px solid #d5d9e0;border-radius:8px;padding:8px;font-size:13px;cursor:pointer;">📋 Copy text</button>' +
                     '<button type="button" id="sdClose" style="background:#6c757d;color:#fff;border:none;border-radius:8px;padding:8px 18px;font-size:13px;cursor:pointer;">Close</button></div>' +
                     '<div id="sdNote" style="font-size:12px;color:#2a7;margin-top:8px;min-height:15px;"></div></div>';
@@ -9449,6 +9456,7 @@ function insertNewCheckboxLine(currentLine) {
                 ov.querySelector('#sdClose').addEventListener('click', close);
                 function copied(msg) { copyTextToClipboard(ta.value).then(function () { note.textContent = msg; }).catch(function () { note.textContent = 'Could not copy — select the text and copy it manually.'; }); }
                 function open(url) { window.open(url, '_blank', 'noopener'); }
+                ov.querySelector('#sdGoogle').addEventListener('click', function () { window.__openGoogleSend(entries, title); });
                 const sh = ov.querySelector('#sdShare');
                 if (sh) sh.addEventListener('click', function () {
                     navigator.share({ title: title || 'Notes', text: ta.value }).catch(function () {});
@@ -9648,6 +9656,10 @@ function insertNewCheckboxLine(currentLine) {
                 item('📋 Copy as text', function () {
                     const sb = serializedBlock(block);
                     if (sb) { writeClipboard(tableAsText(sb.data)); setStatus('Table copied as text'); }
+                });
+                item('📅 Send to Google Calendar / Tasks…', function () {
+                    const sb = serializedBlock(block);
+                    if (sb) window.__openGoogleSend(entriesFromTableData(sb.data), document.getElementById('pageTitle') ? document.getElementById('pageTitle').innerText.trim() : 'Notes');
                 });
                 item('📤 Send to…', function () {
                     const sb = serializedBlock(block);
@@ -10040,6 +10052,114 @@ function insertNewCheckboxLine(currentLine) {
   var w=380,h=560,l=Math.max(0,(screen.availLeft||0)+screen.availWidth-w-20),t=(screen.availTop||0)+60;
   win=window.open(URL_,'pauseTimerWin','popup=yes,width='+w+',height='+h+',left='+l+',top='+t+',resizable=yes,scrollbars=yes');
   if(!win)window.open(URL_,'_blank','noopener');});
+})();
+</script>
+
+<!-- Send items to Google Calendar (all-day events) and/or Google Tasks -->
+<script>
+(function(){
+ var CLIENT_ID='663058774385-0209ekni5vchpbf9mr3rkofd369hrhr3.apps.googleusercontent.com';
+ var SCOPE='https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks';
+ var token=null,tokenAt=0,client=null,pendingCb=null,gsiLoading=null;
+ function ls(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){}return null;}
+ function fresh(){return !!token&&Date.now()-tokenAt<50*60*1000;}
+ function loadGsi(){
+  if(window.google&&google.accounts&&google.accounts.oauth2)return Promise.resolve();
+  if(gsiLoading)return gsiLoading;
+  gsiLoading=new Promise(function(res,rej){var s=document.createElement('script');s.src='https://accounts.google.com/gsi/client';s.onload=function(){res();};s.onerror=function(){gsiLoading=null;rej(new Error('Could not load Google sign-in library'));};document.head.appendChild(s);});
+  return gsiLoading;
+ }
+ function connect(){
+  if(fresh())return Promise.resolve();
+  return loadGsi().then(function(){return new Promise(function(res,rej){
+   client=client||google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPE,
+    callback:function(r){if(r&&r.access_token){token=r.access_token;tokenAt=Date.now();ls('gsendAcct','1');pendingCb&&pendingCb.res();}else pendingCb&&pendingCb.rej(new Error((r&&r.error)||'Connection failed'));},
+    error_callback:function(e){pendingCb&&pendingCb.rej(new Error(e&&e.type==='popup_failed_to_open'?'Popup blocked — allow popups, then try again':'Connection cancelled'));}});
+   pendingCb={res:res,rej:rej};
+   client.requestAccessToken({prompt:ls('gsendAcct')?'':'consent'});
+  });});
+ }
+ function api(url,opt){
+  opt=opt||{};opt.headers=Object.assign({Authorization:'Bearer '+token,'Content-Type':'application/json'},opt.headers||{});
+  return fetch(url,opt).then(function(r){return r.json().catch(function(){return {};}).then(function(j){if(!r.ok){var m=(j.error&&(j.error.message||j.error))||('HTTP '+r.status);if(r.status===403&&/not been used|disabled|accessNotConfigured/i.test(m))m+=' — enable this API in the Google Cloud project of the OAuth client';throw new Error(m);}return j;});});
+ }
+ function ymd(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+ function nextDay(s){var p=s.split('-');var d=new Date(+p[0],+p[1]-1,+p[2]+1);return ymd(d);}
+ function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ function descFor(entries,i){
+  var d=entries[i].depth,out=[];
+  for(var j=i+1;j<entries.length&&entries[j].depth>d&&!entries[j].heading;j++){var e=entries[j];out.push('  '.repeat(e.depth-d-1)+(e.checkbox?(e.done?'☑ ':'☐ '):'• ')+e.text);}
+  return out.join('\n');
+ }
+ window.__openGoogleSend=function(entries,title){
+  var old=document.getElementById('gsendOverlay');if(old)old.remove();
+  entries=(entries||[]);
+  if(!entries.some(function(e){return !e.heading&&String(e.text||'').trim();})){alert('Nothing to send.');return;}
+  var ov=document.createElement('div');ov.id='gsendOverlay';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:99999;display:flex;align-items:center;justify-content:center;padding:12px;';
+  var rows=entries.map(function(e,i){
+   if(e.heading)return '<div style="font-weight:700;margin:8px 0 2px;color:#333;">'+esc(e.text)+'</div>';
+   if(!String(e.text||'').trim())return '';
+   var top=e.depth===0;
+   return '<label style="display:flex;gap:6px;align-items:flex-start;padding:2px 0 2px '+(e.depth*16)+'px;font-size:13px;"><input type="checkbox" data-i="'+i+'" '+(top?'checked':'')+' style="margin-top:3px;"><span>'+(e.checkbox?(e.done?'☑ ':'☐ '):'')+esc(e.text)+'</span></label>';
+  }).join('');
+  var inp='style="font-size:13px;padding:3px 4px;max-width:100%;"';
+  ov.innerHTML='<div style="background:#fff;color:#222;border-radius:12px;padding:16px 18px;width:560px;max-width:100%;max-height:92vh;overflow:auto;box-shadow:0 12px 44px rgba(0,0,0,.4);font-family:-apple-system,Segoe UI,Arial,sans-serif;">'+
+   '<h3 style="margin:0 0 6px;font-size:16px;">📅 Send to Google Calendar / Tasks</h3>'+
+   '<div style="font-size:12px;color:#666;margin-bottom:6px;">Tick the items to send. Sub-items of a ticked item go into its description/notes.</div>'+
+   '<div style="font-size:12px;margin-bottom:4px;"><a href="#" id="gsAll">all</a> · <a href="#" id="gsTop">top level only</a> · <a href="#" id="gsNone">none</a></div>'+
+   '<div id="gsList" style="max-height:30vh;overflow:auto;border:1px solid #ddd;border-radius:8px;padding:6px 10px;margin-bottom:10px;">'+rows+'</div>'+
+   '<div style="display:grid;grid-template-columns:auto 1fr;gap:8px 10px;align-items:center;font-size:13px;">'+
+   '<label><input type="checkbox" id="gsCal" checked> 📅 Calendar</label><select id="gsCalSel" '+inp+' disabled><option>(connect first)</option></select>'+
+   '<label><input type="checkbox" id="gsTask" checked> ✅ Tasks</label><select id="gsTaskSel" '+inp+' disabled><option>(connect first)</option></select>'+
+   '<span>Day</span><span><input type="date" id="gsDate" '+inp+'> <button type="button" id="gsToday" style="font-size:12px;">Today</button></span></div>'+
+   '<div style="display:flex;gap:8px;margin-top:14px;align-items:center;"><button type="button" id="gsConnect" style="background:#f1f3f6;border:1px solid #d5d9e0;border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer;">🔑 Connect Google</button>'+
+   '<button type="button" id="gsSend" style="background:#3E63DD;color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer;" disabled>Send</button>'+
+   '<button type="button" id="gsClose" style="margin-left:auto;background:#6c757d;color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer;">Close</button></div>'+
+   '<div id="gsNote" style="font-size:12px;margin-top:8px;min-height:16px;color:#2a7;white-space:pre-wrap;"></div></div>';
+  document.body.appendChild(ov);
+  var $=function(s){return ov.querySelector(s);},note=$('#gsNote');
+  function say(m,bad){note.style.color=bad?'#c33':'#2a7';note.textContent=m;}
+  function boxes(){return [].slice.call(ov.querySelectorAll('#gsList input[type=checkbox]'));}
+  $('#gsAll').onclick=function(e){e.preventDefault();boxes().forEach(function(b){b.checked=true;});};
+  $('#gsNone').onclick=function(e){e.preventDefault();boxes().forEach(function(b){b.checked=false;});};
+  $('#gsTop').onclick=function(e){e.preventDefault();boxes().forEach(function(b){b.checked=entries[+b.dataset.i].depth===0;});};
+  $('#gsDate').value=ymd(new Date());$('#gsToday').onclick=function(){$('#gsDate').value=ymd(new Date());};
+  $('#gsCal').checked=ls('gsCalOn')!=='0';$('#gsTask').checked=ls('gsTaskOn')!=='0';
+  function close(){ov.remove();}
+  $('#gsClose').onclick=close;ov.addEventListener('mousedown',function(e){if(e.target===ov)close();});
+  function fill(sel,items,key,pref){sel.innerHTML=items.map(function(x){return '<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>';}).join('');var p=ls(key);if(p&&items.some(function(x){return x.id===p;}))sel.value=p;else if(pref)sel.value=pref;sel.disabled=!items.length;}
+  function loadLists(){
+   say('Loading your calendars and task lists…');
+   var errs=[];
+   return Promise.all([
+    api('https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=writer&maxResults=250').then(function(j){var it=(j.items||[]).map(function(c){return {id:c.id,name:c.summary+(c.primary?' (primary)':'')};});var pr=(j.items||[]).filter(function(c){return c.primary;})[0];fill($('#gsCalSel'),it,'gsCalId',pr&&pr.id);}).catch(function(e){errs.push('Calendar: '+e.message);}),
+    api('https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100').then(function(j){fill($('#gsTaskSel'),(j.items||[]).map(function(c){return {id:c.id,name:c.title};}),'gsTaskId');}).catch(function(e){errs.push('Tasks: '+e.message);})
+   ]).then(function(){$('#gsSend').disabled=false;$('#gsConnect').textContent='🔑 Reconnect';say(errs.length?errs.join('\n'):'Connected. Choose the destination and press Send.',!!errs.length);});
+  }
+  function doConnect(){say('Opening Google sign-in…');return connect().then(loadLists).catch(function(e){say(e.message,true);});}
+  $('#gsConnect').onclick=doConnect;
+  if(fresh())loadLists();
+  $('#gsSend').onclick=function(){
+   var picked=boxes().filter(function(b){return b.checked;}).map(function(b){return +b.dataset.i;});
+   var wantCal=$('#gsCal').checked,wantTask=$('#gsTask').checked,day=$('#gsDate').value;
+   if(!picked.length){say('Tick at least one item.',true);return;}
+   if(!wantCal&&!wantTask){say('Choose Calendar and/or Tasks.',true);return;}
+   if(!day){say('Pick a day.',true);return;}
+   var calId=$('#gsCalSel').value,listId=$('#gsTaskSel').value;
+   if(wantCal&&$('#gsCalSel').disabled){say('No calendar available — see message above.',true);return;}
+   if(wantTask&&$('#gsTaskSel').disabled){say('No task list available — see message above.',true);return;}
+   ls('gsCalOn',wantCal?'1':'0');ls('gsTaskOn',wantTask?'1':'0');if(wantCal)ls('gsCalId',calId);if(wantTask)ls('gsTaskId',listId);
+   $('#gsSend').disabled=true;
+   var okC=0,okT=0,errs=[],chain=Promise.resolve();
+   picked.forEach(function(i){
+    var e=entries[i],desc=descFor(entries,i),done=!!e.done;
+    if(wantCal)chain=chain.then(function(){return api('https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(calId)+'/events',{method:'POST',body:JSON.stringify({summary:(done?'✓ ':'')+e.text,description:desc||undefined,start:{date:day},end:{date:nextDay(day)}})}).then(function(){okC++;}).catch(function(x){errs.push('Event "'+e.text.slice(0,30)+'": '+x.message);});});
+    if(wantTask)chain=chain.then(function(){var t={title:e.text,notes:desc||undefined,due:day+'T00:00:00.000Z'};if(done)t.status='completed';return api('https://tasks.googleapis.com/tasks/v1/lists/'+encodeURIComponent(listId)+'/tasks',{method:'POST',body:JSON.stringify(t)}).then(function(){okT++;}).catch(function(x){errs.push('Task "'+e.text.slice(0,30)+'": '+x.message);});});
+   });
+   chain.then(function(){$('#gsSend').disabled=false;var m=[];if(wantCal)m.push(okC+' calendar event'+(okC===1?'':'s'));if(wantTask)m.push(okT+' task'+(okT===1?'':'s'));say('Sent '+m.join(' + ')+'.'+(errs.length?'\n'+errs.slice(0,4).join('\n'):''),!!errs.length);});
+  };
+ };
 })();
 </script>
 </body>
