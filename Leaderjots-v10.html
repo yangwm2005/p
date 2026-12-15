@@ -935,6 +935,26 @@
         .to-top-fab:hover { background: #4338ca; }
         @media (max-width: 560px) { .to-top-fab { right: 14px; bottom: 16px; padding: 10px 14px; } }
 
+        /* Send-to-Calendar dialog (account + time block) */
+        .cs-modal { max-width: 390px; text-align: left; max-height: 92vh; overflow-y: auto; }
+        .cs-section { border-top: 1px solid #eef2f7; padding: 10px 0 4px; margin-top: 8px; }
+        .cs-label { font-size: 0.72rem; font-weight: 700; color: #4338ca; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 6px; }
+        .cs-radio { display: flex; gap: 6px; align-items: flex-start; font-size: 0.82rem; color: #334155; margin: 0 0 6px; cursor: pointer; }
+        .cs-radio input { margin-top: 3px; }
+        .cs-link { background: none; border: none; font-family: inherit; font-size: 0.78rem; font-weight: 600; color: #4f46e5; cursor: pointer; padding: 2px 0; }
+        .cs-link:hover { text-decoration: underline; }
+        .cs-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+        .cs-chip { background: #eef2ff; border: 1px solid #c7d2fe; color: #4338ca; font-family: inherit; font-size: 0.76rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; cursor: pointer; }
+        .cs-chip:hover, .cs-chip.on { background: #4f46e5; color: #fff; border-color: #4f46e5; }
+        .cs-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+        .cs-row input[type="date"], .cs-row input[type="time"], .cs-row select {
+            padding: 8px 10px; border-radius: 10px; border: 1.5px solid #e2e8f0; font-family: inherit; font-size: 0.85rem; color: #1e293b; background: #fff;
+        }
+        .cs-row input:disabled, .cs-row select:disabled { opacity: 0.45; }
+        .cs-summary { font-size: 0.8rem; color: #166534; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 7px 10px; margin: 4px 0 10px; }
+        .cs-primary { background: #4f46e5 !important; color: #fff !important; border-color: #4f46e5 !important; font-weight: 700; }
+        .cs-primary:hover { background: #4338ca !important; }
+
         /* Share menu */
         .item-actions button.share-btn:hover { background: #e0e7ff; color: #4f46e5; }
         .share-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
@@ -1736,6 +1756,15 @@
             <div class="cal-date-modal-title">📤 Share note</div>
             <div class="share-preview" id="shareModalPreview"></div>
             <div id="shareModalBody"></div>
+        </div>
+    </div>
+
+    <!-- Send-to-Calendar dialog -->
+    <div class="cal-date-modal-backdrop hidden" id="calSendBackdrop">
+        <div class="cal-date-modal cs-modal">
+            <div class="cal-date-modal-title">📅 Send to Calendar</div>
+            <div class="cal-date-modal-text" id="calSendNote"></div>
+            <div id="calSendBody"></div>
         </div>
     </div>
 
@@ -2778,7 +2807,7 @@
         // Builds an all-day event: title = note text (first line), the
         // rest of the note's own text plus every reply becomes the
         // description, one line per sub-item.
-        function gcalEventBody(item, dateStr) {
+        function gcalEventBody(item, dateStr, timeOpts) {
             const stripLeadingBullet = (s) => String(s || '').replace(/^[•◦\-\*]\s+/, '');
             const lines = String(item.text || '').split('\n');
             const title = stripLeadingBullet(lines[0] || '(untitled note)').trim() || '(untitled note)';
@@ -2792,6 +2821,21 @@
             const nextDay = new Date(dateStr + 'T00:00:00');
             nextDay.setDate(nextDay.getDate() + 1);
             const nextDayStr = `${nextDay.getFullYear()}-${pad(nextDay.getMonth() + 1)}-${pad(nextDay.getDate())}`;
+            if (timeOpts && timeOpts.start) {
+                // Time block: start time + duration, in the device's time zone.
+                const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                const [sh, sm] = timeOpts.start.split(':').map(Number);
+                const startD = new Date(dateStr + 'T00:00:00');
+                startD.setHours(sh || 0, sm || 0, 0, 0);
+                const endD = new Date(startD.getTime() + (timeOpts.durationMin || 30) * 60000);
+                const local = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+                return {
+                    summary: title,
+                    description: descLines.join('\n'),
+                    start: { dateTime: local(startD), timeZone: tz },
+                    end: { dateTime: local(endD), timeZone: tz },
+                };
+            }
             return {
                 summary: title,
                 description: descLines.join('\n'),
@@ -2831,6 +2875,8 @@
             return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
         }
         function openCalDateModal(itemId) {
+            openCalSendModal(itemId);
+            return;
             const item = itemsArray.find(it => it.id === itemId);
             if (!item) return;
             if (!cloudUser) { showCalToast('Please sign in first, then Connect Calendar.', true); return; }
@@ -3865,6 +3911,286 @@
                 sendToGoogleTasks(v);
             }
         });
+
+        // ===================================================================
+        // Send to Calendar — new dialog: pick the Google account (the connected
+        // one, or any other account) and either an all-day event or a TIME BLOCK
+        // (start time + duration). "Other account" uses its own Google token and
+        // its own "Cloud Jots" calendar in that account.
+        // ===================================================================
+        const calSendBackdrop = document.getElementById('calSendBackdrop');
+        const calSendNoteEl = document.getElementById('calSendNote');
+        const calSendBodyEl = document.getElementById('calSendBody');
+        const CALSEND_PREF_KEY = COLLAPSE_KEY + '_calSendPrefs';
+        const ALTCAL_ACCT_KEY = COLLAPSE_KEY + '_calAltAccount';
+        let calSend = null;
+        let altCalClient = null, altCalToken = null, altCalTokenAt = 0, altCalResolver = null, altCalEmail = '';
+        try { altCalEmail = localStorage.getItem(ALTCAL_ACCT_KEY) || ''; } catch (e) { /* ignore */ }
+
+        function loadCalSendPrefs() {
+            try { return JSON.parse(localStorage.getItem(CALSEND_PREF_KEY) || '{}') || {}; } catch (e) { return {}; }
+        }
+        function saveCalSendPrefs() {
+            if (!calSend) return;
+            try { localStorage.setItem(CALSEND_PREF_KEY, JSON.stringify({ mode: calSend.mode, allDay: calSend.allDay, dur: calSend.dur })); } catch (e) { /* ignore */ }
+        }
+        function altCalFresh() { return !!altCalToken && (Date.now() - altCalTokenAt) < 50 * 60 * 1000; }
+        function initAltCalClient() {
+            if (altCalClient) return altCalClient;
+            if (!window.google || !google.accounts || !google.accounts.oauth2) return null;
+            altCalClient = google.accounts.oauth2.initTokenClient({
+                client_id: GCAL_CLIENT_ID,
+                scope: GCAL_SCOPE + ' https://www.googleapis.com/auth/userinfo.email',
+                callback: async (resp) => {
+                    const done = altCalResolver; altCalResolver = null;
+                    if (resp && resp.access_token) {
+                        altCalToken = resp.access_token;
+                        altCalTokenAt = Date.now();
+                        try {
+                            const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { 'Authorization': 'Bearer ' + altCalToken } });
+                            if (r.ok) {
+                                const j = await r.json();
+                                if (j && j.email) {
+                                    altCalEmail = j.email;
+                                    try { localStorage.setItem(ALTCAL_ACCT_KEY, altCalEmail); } catch (e) { /* ignore */ }
+                                }
+                            }
+                        } catch (e) { /* email is display-only */ }
+                        if (done) done(true);
+                    } else if (done) done(false);
+                },
+                error_callback: () => { const done = altCalResolver; altCalResolver = null; if (done) done(false); },
+            });
+            return altCalClient;
+        }
+        // Must be called straight from a click (otherwise the Google popup is blocked).
+        function requestAltCalToken(forceChoose) {
+            return new Promise((resolve) => {
+                const client = initAltCalClient();
+                if (!client) { resolve(false); return; }
+                altCalResolver = resolve;
+                setTimeout(() => { if (altCalResolver === resolve) { altCalResolver = null; resolve(false); } }, 120000);
+                const cfg = (forceChoose || !altCalEmail) ? { prompt: 'select_account' } : { prompt: '', hint: altCalEmail };
+                try { client.requestAccessToken(cfg); } catch (e) { altCalResolver = null; resolve(false); }
+            });
+        }
+        async function altCalFetch(path, options) {
+            if (!altCalFresh()) return null;
+            let res;
+            try {
+                res = await fetch('https://www.googleapis.com/calendar/v3/' + path, Object.assign({
+                    headers: { 'Authorization': 'Bearer ' + altCalToken, 'Content-Type': 'application/json' },
+                }, options || {}));
+            } catch (e) { console.warn('Calendar request failed:', e); return null; }
+            if (res.status === 401) { altCalToken = null; return null; }
+            return res;
+        }
+        // The "Cloud Jots" calendar inside the OTHER account (found by name, or created).
+        async function ensureAltCalendarId() {
+            const key = COLLAPSE_KEY + '_altCal_' + altCalEmail;
+            let id = '';
+            try { id = localStorage.getItem(key) || ''; } catch (e) { /* ignore */ }
+            if (id) {
+                const ok = await altCalFetch('calendars/' + encodeURIComponent(id));
+                if (ok && ok.ok) return id;
+            }
+            const list = await altCalFetch('users/me/calendarList?maxResults=250');
+            if (list && list.ok) {
+                const j = await list.json();
+                const m = ((j && j.items) || []).filter(c => (c.summaryOverride || c.summary) === GCAL_CALENDAR_NAME && c.accessRole === 'owner')
+                    .sort((a, b) => a.id.localeCompare(b.id))[0];
+                if (m) { try { localStorage.setItem(key, m.id); } catch (e) { /* ignore */ } return m.id; }
+            }
+            const res = await altCalFetch('calendars', {
+                method: 'POST',
+                body: JSON.stringify({
+                    summary: GCAL_CALENDAR_NAME,
+                    description: 'Auto-created by the Cloud Jots app to hold notes sent from it as events.',
+                    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                }),
+            });
+            if (!res || !res.ok) return null;
+            const created = await res.json();
+            try { localStorage.setItem(key, created.id); } catch (e) { /* ignore */ }
+            return created.id;
+        }
+
+        function csTimeToMin(t) { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); }
+        function csFmtMin(total) { const t = ((total % 1440) + 1440) % 1440; return pad(Math.floor(t / 60)) + ':' + pad(t % 60); }
+        function csDefaultStart(dateStr) {
+            if (dateStr === ymd(new Date())) {
+                const n = new Date();
+                let m = n.getHours() * 60 + n.getMinutes();
+                m = Math.ceil((m + 1) / 30) * 30;
+                if (m >= 1440) m = 9 * 60;
+                return csFmtMin(m);
+            }
+            return '09:00';
+        }
+        function csSummaryText() {
+            const s = calSend;
+            const d = new Date(s.date + 'T00:00:00');
+            const dayLabel = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+            if (s.allDay) return '📅 ' + dayLabel + ' · all day';
+            const startMin = csTimeToMin(s.start);
+            const endMin = startMin + s.dur;
+            const crosses = endMin >= 1440 ? ' (+1 day)' : '';
+            return '⏱ ' + dayLabel + ' · ' + s.start + ' – ' + csFmtMin(endMin) + crosses + ' (' + (s.dur >= 60 ? (s.dur / 60 % 1 === 0 ? (s.dur / 60) + ' h' : (s.dur / 60).toFixed(1) + ' h') : s.dur + ' min') + ')';
+        }
+        function renderCalSendAccount() {
+            const el = document.getElementById('csAcct');
+            if (!el || !calSend) return;
+            el.innerHTML = `
+                <label class="cs-radio"><input type="radio" name="csAcctRadio" value="default" ${calSend.mode === 'default' ? 'checked' : ''}>
+                    <span>The connected account <span style="color:#94a3b8">(the one behind “Connect” — default)</span></span></label>
+                <label class="cs-radio"><input type="radio" name="csAcctRadio" value="other" ${calSend.mode === 'other' ? 'checked' : ''}>
+                    <span>Another Google account: <b>${altCalEmail ? escapeHtml(altCalEmail) : 'not chosen yet'}</b></span></label>
+                <button type="button" class="cs-link" data-cs="choose">👤 ${altCalEmail ? 'Choose a different account…' : 'Choose account…'}</button>`;
+        }
+        function updateCalSendSummary() {
+            const el = document.getElementById('csSummary');
+            if (el && calSend) el.textContent = csSummaryText();
+            document.querySelectorAll('.cs-chip[data-cs-date]').forEach(b => b.classList.toggle('on', b.dataset.csDate === calSend.date));
+        }
+        function openCalSendModal(itemId) {
+            const item = itemsArray.find(it => it.id === itemId);
+            if (!item) return;
+            const prefs = loadCalSendPrefs();
+            const today = ymd(new Date());
+            calSend = {
+                itemId,
+                mode: prefs.mode === 'other' ? 'other' : 'default',
+                allDay: prefs.allDay === true,
+                dur: [15, 30, 45, 60, 90, 120, 180, 240].includes(prefs.dur) ? prefs.dur : 30,
+                date: today,
+                start: csDefaultStart(today),
+            };
+            const created = item.createdAt ? ymd(new Date(item.createdAt)) : today;
+            const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+            const preview = String(item.text || '').split('\n')[0].replace(/^[•◦\-\*]\s*/, '').trim();
+            calSendNoteEl.textContent = preview || '(untitled note)';
+            const durOpts = [[15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '1 hour'], [90, '1.5 hours'], [120, '2 hours'], [180, '3 hours'], [240, '4 hours']]
+                .map(([v, l]) => `<option value="${v}" ${v === calSend.dur ? 'selected' : ''}>${l}</option>`).join('');
+            calSendBodyEl.innerHTML = `
+                <div class="cs-section"><div class="cs-label">Google account</div><div id="csAcct"></div></div>
+                <div class="cs-section"><div class="cs-label">Day</div>
+                    <div class="cs-chips">
+                        <button type="button" class="cs-chip" data-cs-date="${today}">Today</button>
+                        <button type="button" class="cs-chip" data-cs-date="${ymd(tomorrow)}">Tomorrow</button>
+                        <button type="button" class="cs-chip" data-cs-date="${created}">Created day</button>
+                    </div>
+                    <div class="cs-row"><input type="date" id="csDate" value="${calSend.date}"></div>
+                </div>
+                <div class="cs-section"><div class="cs-label">Time block</div>
+                    <label class="cs-radio"><input type="checkbox" id="csAllDay" ${calSend.allDay ? 'checked' : ''}> <span>All-day event (no time block)</span></label>
+                    <div class="cs-row">
+                        <label style="font-size:0.78rem;color:#64748b">Start</label>
+                        <input type="time" id="csStart" value="${calSend.start}" step="300" ${calSend.allDay ? 'disabled' : ''}>
+                        <label style="font-size:0.78rem;color:#64748b">for</label>
+                        <select id="csDur" ${calSend.allDay ? 'disabled' : ''}>${durOpts}</select>
+                    </div>
+                </div>
+                <div class="cs-summary" id="csSummary"></div>
+                <button type="button" class="cal-date-opt-btn cs-primary" data-cs="send">📅 Add to Calendar</button>
+                <button type="button" class="cal-date-cancel-btn" data-cs="cancel">Cancel</button>`;
+            renderCalSendAccount();
+            updateCalSendSummary();
+            calSendBackdrop.classList.remove('hidden');
+        }
+        function closeCalSendModal() { calSendBackdrop.classList.add('hidden'); calSend = null; }
+
+        calSendBodyEl.addEventListener('change', (e) => {
+            if (!calSend) return;
+            const t = e.target;
+            if (t.name === 'csAcctRadio') { calSend.mode = t.value; saveCalSendPrefs(); return; }
+            if (t.id === 'csAllDay') {
+                calSend.allDay = t.checked;
+                document.getElementById('csStart').disabled = t.checked;
+                document.getElementById('csDur').disabled = t.checked;
+                saveCalSendPrefs();
+            } else if (t.id === 'csDate') {
+                if (t.value) { calSend.date = t.value; }
+            } else if (t.id === 'csStart') {
+                if (t.value) calSend.start = t.value;
+            } else if (t.id === 'csDur') {
+                calSend.dur = Number(t.value) || 30;
+                saveCalSendPrefs();
+            }
+            updateCalSendSummary();
+        });
+        calSendBodyEl.addEventListener('input', (e) => {
+            if (!calSend) return;
+            if (e.target.id === 'csStart' && e.target.value) { calSend.start = e.target.value; updateCalSendSummary(); }
+        });
+        calSendBodyEl.addEventListener('click', async (e) => {
+            if (!calSend) return;
+            const chip = e.target.closest('[data-cs-date]');
+            if (chip) {
+                calSend.date = chip.dataset.csDate;
+                document.getElementById('csDate').value = calSend.date;
+                updateCalSendSummary();
+                return;
+            }
+            const btn = e.target.closest('[data-cs]');
+            if (!btn) return;
+            const k = btn.dataset.cs;
+            if (k === 'cancel') { closeCalSendModal(); return; }
+            if (k === 'choose') {
+                const ok = await requestAltCalToken(true);
+                if (ok && calSend) { calSend.mode = 'other'; saveCalSendPrefs(); renderCalSendAccount(); }
+                else if (!ok) showCalToast('⚠️ No account chosen', true);
+                return;
+            }
+            if (k === 'send') sendFromCalSendModal();
+        });
+        calSendBackdrop.addEventListener('click', (e) => { if (e.target === calSendBackdrop) closeCalSendModal(); });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !calSendBackdrop.classList.contains('hidden')) closeCalSendModal(); });
+
+        async function sendFromCalSendModal() {
+            const st = calSend;
+            if (!st) return;
+            const item = itemsArray.find(it => it.id === st.itemId);
+            if (!item) { closeCalSendModal(); return; }
+            if (!st.date) { showCalToast('Pick a day first.', true); return; }
+            if (!st.allDay && !st.start) { showCalToast('Pick a start time (or tick All-day).', true); return; }
+            const timeOpts = st.allDay ? null : { start: st.start, durationMin: st.dur };
+            const body = gcalEventBody(item, st.date, timeOpts);
+            const summary = csSummaryText();
+            saveCalSendPrefs();
+            if (st.mode === 'other') {
+                // Token first, straight from the click, so the account popup is allowed.
+                if (!altCalFresh()) {
+                    showCalToast('🔑 Choose the Google account for Calendar…');
+                    const ok = await requestAltCalToken(false);
+                    if (!ok) { showCalToast('⚠️ Calendar not connected — try again and allow access', true); return; }
+                }
+                closeCalSendModal();
+                showCalToast('📤 Sending to Calendar…');
+                const calId = await ensureAltCalendarId();
+                if (!calId) { showCalToast('⚠️ Could not open the “' + GCAL_CALENDAR_NAME + '” calendar in ' + (altCalEmail || 'that account'), true); return; }
+                const res = await altCalFetch('calendars/' + encodeURIComponent(calId) + '/events', { method: 'POST', body: JSON.stringify(body) });
+                if (res && res.ok) showCalToast('✅ Added to ' + (altCalEmail || 'Calendar') + ' · ' + summary.replace(/^[^ ]+ /, ''));
+                else showCalToast('⚠️ Calendar sync failed' + (res ? ' (' + res.status + ')' : ''), true);
+                return;
+            }
+            // Default: the connected account (same flow as before).
+            if (!cloudReady) { showCalToast('Cloud sync is unavailable right now.', true); return; }
+            if (!cloudUser) { showCalToast('Please sign in first, then Connect Calendar.', true); return; }
+            closeCalSendModal();
+            showCalToast('📤 Sending to Calendar…');
+            const connected = await ensureCalendarConnected();
+            if (!connected) { showCalToast('⚠️ Calendar not connected — click Connect first', true); return; }
+            const calendarId = await ensureCloudLeaderCalendarId();
+            if (!calendarId) { showCalToast('⚠️ Calendar sync failed', true); return; }
+            try {
+                const res = await gcalFetch('calendars/' + encodeURIComponent(calendarId) + '/events', { method: 'POST', body: JSON.stringify(body) });
+                if (res && res.ok) showCalToast('✅ Added to Calendar · ' + summary.replace(/^[^ ]+ /, ''));
+                else showCalToast('⚠️ Calendar sync failed', true);
+            } catch (e) {
+                console.warn('Send to calendar failed:', e);
+                showCalToast('⚠️ Calendar sync failed', true);
+            }
+        }
 
         // ---- Long-entry clamping (collapse to a few lines + Show more/less) ----
         const expandedTexts = new Set(); // keys: itemId or itemId:replyId
