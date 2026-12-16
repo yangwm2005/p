@@ -1616,7 +1616,7 @@
             <button type="button" onclick="fmtApply('clear')" title="Remove formatting from the selected text">✕ Clear</button>
         </div>
         <div class="fmt-hint">Select text, then pick a style — it is formatted right in the box.</div>
-        <textarea id="entry-text" spellcheck="false"></textarea>
+        <textarea id="entry-text" spellcheck="true"></textarea>
         <div class="button-group">
             <button id="start-btn">Start 5-Min Timer</button>
             <button id="save-btn">Save Log</button>
@@ -1800,7 +1800,7 @@
     </div>
 
     <footer class="app-footer">
-        Copyright © 2026 Dr. Wen-Ming Yang. All rights reserved.<br><span id="app-version">The Pause · Pause-v12 · updated 2026-12-06</span>
+        Copyright © 2026 Dr. Wen-Ming Yang. All rights reserved.<br><span id="app-version">The Pause · Pause-v13 · updated 2026-12-16</span>
     </footer>
 
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
@@ -3483,7 +3483,7 @@
                     <label>⏱ Duration <input type="number" class="edit-dur" min="0" step="1" id="edit-dur-${index}" value="${editDurVal(log)}" placeholder="none" oninput="syncEditTimes(${index}, 'dur')"> min</label>
                 </div>
                 ${editFmtBarHtml(index)}
-                <textarea id="edit-textarea-${index}" spellcheck="false">${rawText}</textarea>
+                <textarea id="edit-textarea-${index}" spellcheck="true">${rawText}</textarea>
                 <div class="log-edit-actions">
                     <button class="btn-cancel" onclick="cancelInlineEdit(${index})">Cancel</button>
                     <button class="btn-update" onclick="saveInlineEdit(${index})">Update</button>
@@ -4059,7 +4059,8 @@
         ed.className = 'ol-editor';
         ed.id = ta.id + '-ed';
         ed.contentEditable = 'true';
-        ed.spellcheck = false;
+        ed.spellcheck = true;   // let the browser (and Grammarly / DeepL) underline and fix mistakes
+        ed.setAttribute('autocorrect', 'on');
         ed.setAttribute('role', 'textbox');
         ed.setAttribute('aria-multiline', 'true');
         ed._ta = ta;
@@ -4083,11 +4084,30 @@
             if (e.key === 'Enter' && e.shiftKey && !e.isComposing) { e.preventDefault(); document.execCommand('insertParagraph'); }
         });
         ed.addEventListener('paste', function (e) {
+            const cd = e.clipboardData || window.clipboardData;
+            let t = cd ? (cd.getData('text/plain') || '') : '';
+            if (!t && cd) {   // grammar tools (Grammarly, DeepL…) often paste a correction as HTML only
+                const h = cd.getData('text/html') || '';
+                if (h) { const tmp = document.createElement('div'); tmp.innerHTML = h.replace(/<(br|\/p|\/div|\/li)\b[^>]*>/gi, '\n$&'); t = tmp.textContent || ''; }
+            }
+            if (!t) return;   // nothing we can read: let the browser / extension do its own thing
             e.preventDefault();
-            const t = ((e.clipboardData || window.clipboardData).getData('text/plain') || '').replace(/\r\n?/g, '\n');
+            t = t.replace(/\r\n?/g, '\n');
             const sel = edGetSel(ed);
             edReplace(ed, sel[0], sel[1], t);
         });
+        // Corrections applied straight into the page by an extension: tidy the lines and save the draft
+        try {
+            let mbusy = false;
+            new MutationObserver(function () {
+                if (mbusy) return; mbusy = true;
+                setTimeout(function () {
+                    mbusy = false;
+                    edRefresh(ed); edGetSel(ed);
+                    ed.dispatchEvent(new Event('input', { bubbles: true }));
+                }, 60);
+            }).observe(ed, { childList: true, characterData: true, subtree: true });
+        } catch (e) {}
         ed.addEventListener('drop', function (e) { e.preventDefault(); });
     }
     function destroyOutlineEditor(ta) {
