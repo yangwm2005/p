@@ -2004,6 +2004,18 @@ body:not(.pre-hover) .outline-node-row:hover,
     white-space: nowrap;
 }
 .outline-today-fixed.show { display: flex; }
+.outline-remind-badge { flex: 0 0 auto; align-self: flex-start; margin: 2px 4px 0 6px; padding: 0 6px; font-size: 11px; line-height: 18px;
+    border-radius: 9px; background: #fff3d6; color: #8a5a00; border: 1px solid #f0d28a; cursor: pointer; white-space: nowrap; user-select: none; }
+.outline-remind-badge.overdue { background: #ffe1df; color: #a1261c; border-color: #f2b3ae; }
+.outline-remind-badge.done { background: #e6f4ea; color: #2a6b3c; border-color: #b9dcc4; }
+.outline-remind-badge.from { background: #e8f0fe; color: #1a3fa0; border-color: #b6c8f5; }
+.outline-remind-badge:hover { filter: brightness(.96); }
+#remindPop { position: fixed; z-index: 99990; display: none; background: #fff; color: #333; border: 1px solid #ccc; border-radius: 8px; padding: 10px; width: 230px;
+    box-shadow: 0 6px 24px rgba(0,0,0,.25); font: 12px -apple-system, Segoe UI, Arial, sans-serif; }
+#remindPop.show { display: block; }
+#remindPop button { font-size: 12px; padding: 3px 8px; margin: 2px 2px 0 0; background: #f1f3f6; color: #222; border: 1px solid #d5d9e0; border-radius: 6px; cursor: pointer; }
+#remindPop button.primary { background: #3E63DD; color: #fff; border-color: #3E63DD; }
+#remindPop input[type=date] { font-size: 13px; padding: 3px 4px; width: 100%; box-sizing: border-box; margin: 6px 0; color: #222; background: #fff; }
 .outline-copy-fixed { background-color: #6b7a90; font-size: 12px; }
 .outline-copy-fixed:hover { background-color: #4f5d72; }
 .outline-today-fixed:hover { background-color: #2f5988; }
@@ -5589,7 +5601,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.14 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.15 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -6006,6 +6018,9 @@ function insertNewCheckboxLine(currentLine) {
                 renderRoot(menuRootId, { focusId: n.id, cursorPos: 'keep' });
                 renderMenu();
             }, n.done);
+            menuButton(n.remind ? '⏰ Reminder: ' + remindShort(n.remind) + '…' : '⏰ Remind me…', function () {
+                openRemindPicker(menuRootId, n.id, menuEl.getBoundingClientRect(), targets);
+            }, !!n.remind);
             menuButton('📅 Send to Google Calendar / Tasks…', function () {
                 const ents = [];
                 const seenN = new Set();
@@ -6044,6 +6059,54 @@ function insertNewCheckboxLine(currentLine) {
                 if (multi && window.bulkDeleteSelected) window.bulkDeleteSelected(); else deleteNode(menuRootId, n.id);
                 closeMenu();
             });
+        }
+
+        // ---- ⏰ Reminder date on an item -----------------------------
+        function remindYmd(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+        function remindShort(s) {
+            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); if (!m) return s || '';
+            return ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m[2] - 1] + ' ' + (+m[3]);
+        }
+        let remindPopEl = null;
+        function openRemindPicker(rootId, nodeId, rect, nodes) {
+            if (!remindPopEl) {
+                remindPopEl = document.createElement('div');
+                remindPopEl.id = 'remindPop';
+                document.body.appendChild(remindPopEl);
+                document.addEventListener('mousedown', function (e) {
+                    if (remindPopEl.classList.contains('show') && !remindPopEl.contains(e.target)) remindPopEl.classList.remove('show');
+                }, true);
+            }
+            const first = nodes[0] || {};
+            const cur = first.remind || '';
+            remindPopEl.innerHTML = '<b>⏰ Remind me on…</b>' +
+                '<input type="date" id="rpDate" value="' + cur + '">' +
+                '<div><button type="button" data-d="1">Tomorrow</button><button type="button" data-d="mon">Next Mon</button><button type="button" data-d="7">+1 week</button></div>' +
+                '<div style="margin-top:8px;"><button type="button" class="primary" id="rpOk">Set</button><button type="button" id="rpClear">Clear</button><button type="button" id="rpCancel">Cancel</button></div>' +
+                '<div style="margin-top:6px;color:#777;line-height:1.35;">On that day the item is copied into that day\'s cell of the current WeekNN-progress project (when you open the app).</div>';
+            const inp = remindPopEl.querySelector('#rpDate');
+            function apply(val) {
+                nodes.forEach(function (t) { if (val) { t.remind = val; delete t.remindDone; } else { delete t.remind; delete t.remindDone; } });
+                remindPopEl.classList.remove('show');
+                renderRoot(rootId, { focusId: nodeId, cursorPos: 'keep' });
+                if (typeof window.scheduleCloudAutoSave === 'function') window.scheduleCloudAutoSave();
+                if (val && val <= remindYmd(new Date()) && window.__wkRemindersScan) setTimeout(function () { window.__wkRemindersScan(true); }, 600);
+            }
+            remindPopEl.onclick = function (e) {
+                const b = e.target.closest('button'); if (!b) return;
+                if (b.dataset.d) {
+                    const d = new Date(); d.setHours(12, 0, 0, 0);
+                    if (b.dataset.d === 'mon') { d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7)); } else d.setDate(d.getDate() + (+b.dataset.d));
+                    inp.value = remindYmd(d);
+                } else if (b.id === 'rpOk') { if (inp.value) apply(inp.value); }
+                else if (b.id === 'rpClear') apply('');
+                else if (b.id === 'rpCancel') remindPopEl.classList.remove('show');
+            };
+            remindPopEl.classList.add('show');
+            const w = remindPopEl.offsetWidth, h = remindPopEl.offsetHeight, m = 8;
+            let left = Math.min(rect.left, window.innerWidth - w - m), top = rect.bottom + 4;
+            if (top + h > window.innerHeight - m) top = Math.max(m, rect.top - 4 - h);
+            remindPopEl.style.left = Math.max(m, left) + 'px'; remindPopEl.style.top = top + 'px';
         }
 
         // Keep a popup menu fully inside the window: shift left if it would
@@ -6921,6 +6984,23 @@ function insertNewCheckboxLine(currentLine) {
                 openMenuFor(rootId, n.id, menuBtn);
             });
             row.appendChild(menuBtn);
+            if (n.remind || n.remindFrom) {
+                const rb = document.createElement('span');
+                const todayStr = remindYmd(new Date());
+                rb.className = 'outline-remind-badge';
+                if (n.remindFrom) {
+                    const fd = String(n.remindFrom).split('@')[1] || '';
+                    rb.classList.add('from'); rb.textContent = '⏰ reminder'; rb.title = 'Delivered here by a reminder' + (fd ? ' set for ' + fd : '') + ' — click to set a new one';
+                } else {
+                    rb.textContent = '⏰ ' + remindShort(n.remind) + (n.remindDone ? ' ✓' : '');
+                    if (n.remindDone) { rb.classList.add('done'); rb.title = 'Reminder delivered into the week-progress project — click to change'; }
+                    else if (n.remind < todayStr) { rb.classList.add('overdue'); rb.title = 'Reminder date passed but not delivered yet (this week\'s WeekNN-progress project must exist) — click to change'; }
+                    else rb.title = 'Will appear in that day\'s cell of WeekNN-progress — click to change or clear';
+                }
+                rb.addEventListener('mousedown', function (e) { e.preventDefault(); });
+                rb.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); openRemindPicker(rootId, n.id, rb.getBoundingClientRect(), [n]); });
+                row.insertBefore(rb, menuBtn);
+            }
 
             if (kidCount && n.collapsed) {
                 const pill = document.createElement('span');
@@ -7459,7 +7539,10 @@ function insertNewCheckboxLine(currentLine) {
                 done: n.done,
                 bold: n.bold,
                 textColor: n.textColor,
-                bgColor: n.bgColor
+                bgColor: n.bgColor,
+                remind: n.remind,
+                remindDone: n.remindDone,
+                remindFrom: n.remindFrom
             };
         }
         window.cloneOutlineNodeDeep = cloneNodeWithFreshIds;
@@ -10036,6 +10119,80 @@ function insertNewCheckboxLine(currentLine) {
                     setStatus('Move to today failed');
                 });
             };
+
+            // ---- ⏰ Deliver due reminders into today's cell of this week's progress project ----
+            (function () {
+                const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'], DN = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+                function ymdOf(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+                function walk(tree, fn) { (tree || []).forEach(function (n) { fn(n); walk(n.children, fn); }); }
+                let scanning = false;
+                window.__wkRemindersScan = function (force) {
+                    if (scanning || typeof currentUser === 'undefined' || !currentUser || !projectsCache.length) return Promise.resolve();
+                    const now = new Date(), today = ymdOf(now), key = 'wkRemScan_' + currentUser.uid;
+                    if (!force) { try { if (localStorage.getItem(key) === today) return Promise.resolve(); } catch (e) {} }
+                    const wkName = ('Week' + getISOWeekNumber(getMonday(now)) + '-progress').toLowerCase();
+                    const tp = projectsCache.find(function (x) { return (x.name || '').trim().toLowerCase() === wkName; });
+                    if (!tp) return Promise.resolve(); // this week's project isn't created yet — try again later
+                    const todayTitle = MN[now.getMonth()] + ' ' + now.getDate() + ' ' + DN[now.getDay()];
+                    scanning = true;
+                    return Promise.all(projectsCache.map(function (p) {
+                        if (p.id === currentProjectId) return Promise.resolve({ id: p.id, live: true });
+                        return loadProjectDataForPicker(p.id).then(function (d) { return { id: p.id, data: d }; }).catch(function () { return null; });
+                    })).then(function (list) {
+                        list = list.filter(Boolean);
+                        const due = [];
+                        list.forEach(function (src) {
+                            const tag = function (n) { if (n.remind && !n.remindDone && n.remind <= today) due.push({ src: src, node: n }); };
+                            if (src.live) getLiveProjectCells().forEach(function (c) { src.liveRoots = (src.liveRoots || []).concat(c.rootId); walk(window.getOutlineTree(c.rootId), tag); });
+                            else getCellsFromProjectData(src.data).forEach(function (c) { walk(c.cellRef.tree, tag); });
+                        });
+                        try { if (!due.length) localStorage.setItem(key, today); } catch (e) {}
+                        if (!due.length) return;
+                        const tsrc = list.filter(function (s) { return s.id === tp.id; })[0];
+                        if (!tsrc) return;
+                        let liveRoot = null, tcell = null;
+                        if (tsrc.live) { const c = getLiveProjectCells().filter(function (x) { return x.title === todayTitle; })[0]; if (c) liveRoot = c.rootId; }
+                        else tcell = getCellsFromProjectData(tsrc.data).filter(function (x) { return (x.title || '').trim() === todayTitle; })[0];
+                        if (!liveRoot && !tcell) { setStatus('Reminders waiting — today\'s cell (' + todayTitle + ') not found in ' + tp.name); return; }
+                        const existing = {};
+                        walk(liveRoot ? window.getOutlineTree(liveRoot) : tcell.cellRef.tree, function (n) { if (n.remindFrom) existing[n.remindFrom] = true; });
+                        let added = 0;
+                        due.forEach(function (d) {
+                            const rf = d.node.id + '@' + d.node.remind;
+                            if (!existing[rf]) {
+                                const copy = window.cloneOutlineNodeDeep(d.node);
+                                walk([copy], function (n) { delete n.remind; delete n.remindDone; });
+                                copy.remindFrom = rf; existing[rf] = true; added++;
+                                if (liveRoot) window.appendNodeToRoot(liveRoot, copy);
+                                else { tcell.cellRef.tree = tcell.cellRef.tree || []; tcell.cellRef.tree.push(copy); }
+                            }
+                            d.node.remindDone = true;
+                        });
+                        const saves = [], touched = {};
+                        due.forEach(function (d) { touched[d.src.id] = d.src; });
+                        if (!tsrc.live) touched[tsrc.id] = tsrc;
+                        Object.keys(touched).forEach(function (id) { if (!touched[id].live) saves.push(saveProjectDataDirect(id, touched[id].data)); });
+                        return Promise.all(saves).then(function () {
+                            if (touched[currentProjectId] || tsrc.live) {
+                                (document.querySelectorAll('#tablesContainer .outline-root') || []).forEach(function (r) { if (r.id) window.rerenderOutlineRoot(r.id); });
+                                window.scheduleCloudAutoSave();
+                            }
+                            try { localStorage.setItem(key, today); } catch (e) {}
+                            if (added) setStatus('⏰ ' + added + ' reminder' + (added === 1 ? '' : 's') + ' added to today (' + todayTitle + ') in ' + tp.name);
+                        });
+                    }).catch(function (err) { console.error('Reminder scan failed:', err); })
+                      .then(function () { scanning = false; });
+                };
+                let tries = 0;
+                const iv = setInterval(function () {
+                    tries++;
+                    if (typeof currentUser !== 'undefined' && currentUser && projectsCache.length && currentProjectId && document.querySelector('#tablesContainer .outline-root')) {
+                        clearInterval(iv); setTimeout(function () { window.__wkRemindersScan(false); }, 2000);
+                    } else if (tries > 120) clearInterval(iv);
+                }, 1000);
+                document.addEventListener('visibilitychange', function () { if (!document.hidden) window.__wkRemindersScan(false); });
+                setInterval(function () { window.__wkRemindersScan(false); }, 30 * 60 * 1000);
+            })();
 
             window.confirmDestPicker = function () {
                 const projectSelect = document.getElementById('destPickerProject');
