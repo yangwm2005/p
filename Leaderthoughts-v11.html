@@ -1677,6 +1677,7 @@ body.rf-popout-open .outline-toggle-fixed,
 body.rf-popout-open .outline-drag-fixed,
 body.rf-popout-open .outline-checkbox-toggle-fixed,
 body.rf-popout-open .outline-today-fixed,
+body.rf-popout-open .outline-copy-fixed,
 body.rf-popout-open .item-hover-icon { z-index: 3100; }
 body.rf-popout-open .outline-node-menu,
 body.rf-popout-open .item-hover-panel,
@@ -2003,6 +2004,8 @@ body:not(.pre-hover) .outline-node-row:hover,
     white-space: nowrap;
 }
 .outline-today-fixed.show { display: flex; }
+.outline-copy-fixed { background-color: #6b7a90; font-size: 12px; }
+.outline-copy-fixed:hover { background-color: #4f5d72; }
 .outline-today-fixed:hover { background-color: #2f5988; }
 .outline-checkbox-toggle-fixed.show { display: flex; }
 .outline-checkbox-toggle-fixed:hover { background-color: rgba(0, 0, 0, 0.3); }
@@ -5586,7 +5589,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.12 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.13 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -6113,7 +6116,7 @@ function insertNewCheckboxLine(currentLine) {
         // ☰ hover-icon pattern exactly, so these icons never consume
         // row layout space and the bullet/text stay flush with the
         // other tables regardless of whether the icons are visible. ---
-        let otToggle, otDrag, otCheckboxRemove, otToday;
+        let otToggle, otDrag, otCheckboxRemove, otToday, otCopy;
 
         // --- "→ Today" hover button: only in a WeekNN-progress project
         // (one cell per day, titled like "Nov 25 Tue"). Moves the hovered
@@ -6174,6 +6177,40 @@ function insertNewCheckboxLine(currentLine) {
             otToday.className = 'outline-today-fixed';
             otToday.textContent = 'T';
             document.body.appendChild(otToday);
+
+            // One-click copy of this item together with all its sub-items
+            otCopy = document.createElement('div');
+            otCopy.className = 'outline-today-fixed outline-copy-fixed';
+            otCopy.textContent = '⧉';
+            otCopy.title = 'Copy this item and its sub-items';
+            document.body.appendChild(otCopy);
+            otCopy.addEventListener('mousedown', function (e) { e.preventDefault(); });
+            otCopy.addEventListener('click', function (e) {
+                e.preventDefault();
+                if (!otHoverNodeId || !window.getLiveNode) return;
+                const node = window.getLiveNode(otHoverRootId, otHoverNodeId);
+                if (!node) return;
+                const lines = [];
+                (function walk(n, d) {
+                    lines.push('  '.repeat(d) + (n.checkbox ? (n.done ? '[x] ' : '[ ] ') : '- ') + (n.text || ''));
+                    (n.children || []).forEach(function (c) { walk(c, d + 1); });
+                })(node, 0);
+                const text = lines.join('\n'), n = lines.length;
+                function ok() {
+                    otCopy.textContent = '✓';
+                    otCopy.title = 'Copied ' + n + (n === 1 ? ' line' : ' lines');
+                    setTimeout(function () { otCopy.textContent = '⧉'; otCopy.title = 'Copy this item and its sub-items'; }, 1200);
+                }
+                function fallback() {
+                    const ta = document.createElement('textarea');
+                    ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+                    document.body.appendChild(ta); ta.select();
+                    try { if (document.execCommand('copy')) ok(); } catch (x) {}
+                    ta.remove();
+                }
+                if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, fallback);
+                else fallback();
+            });
             otToday.addEventListener('mousedown', function (e) { e.preventDefault(); });
             otToday.addEventListener('click', function (e) {
                 e.preventDefault();
@@ -6191,7 +6228,7 @@ function insertNewCheckboxLine(currentLine) {
                 }
             });
 
-            [otToggle, otDrag, otCheckboxRemove, otToday].forEach(function (el) {
+            [otToggle, otDrag, otCheckboxRemove, otToday, otCopy].forEach(function (el) {
                 el.addEventListener('mouseenter', cancelOtHide);
                 el.addEventListener('mouseleave', scheduleOtHide);
             });
@@ -6381,9 +6418,13 @@ function insertNewCheckboxLine(currentLine) {
             otToday.style.top = top + 'px';
             otToday.style.left = todayLeft + 'px';
             otToday.classList.toggle('show', showToday);
+            const copyLeft = Math.max(4, showToday ? todayLeft - 22 : todayLeft);
+            otCopy.style.top = top + 'px';
+            otCopy.style.left = copyLeft + 'px';
+            otCopy.classList.add('show');
 
             otSafeZone = {
-                left: (showToday ? Math.min(checkboxLeft, todayLeft) : checkboxLeft) - 8,
+                left: Math.min(checkboxLeft, copyLeft) - 8,
                 right: rect.right + 8,
                 top: rect.top - 10,
                 bottom: rect.bottom + 10
@@ -6399,12 +6440,13 @@ function insertNewCheckboxLine(currentLine) {
                 otDrag.classList.remove('show');
                 otCheckboxRemove.classList.remove('show');
                 if (otToday) otToday.classList.remove('show');
+                if (otCopy) otCopy.classList.remove('show');
                 otHoverRootId = null; otHoverNodeId = null; otHoverRow = null; otSafeZone = null;
             }, 250);
         }
 
         function isOtChrome(el) {
-            return el === otToggle || el === otDrag || el === otCheckboxRemove || el === otToday;
+            return el === otToggle || el === otDrag || el === otCheckboxRemove || el === otToday || el === otCopy;
         }
 
         // Each line's text is its own separate contenteditable field
