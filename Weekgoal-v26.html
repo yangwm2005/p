@@ -5574,7 +5574,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang 20261127 v3.9 Week Goals — simple always-on cloud sync 
+    Copyright © 2026 Dr. Wen-Ming Yang 20261127 v3.10 Week Goals — simple always-on cloud sync 
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -6031,6 +6031,28 @@ function insertNewCheckboxLine(currentLine) {
             });
         }
 
+        // Keep a popup menu fully inside the window: shift left if it would
+        // run off the right edge, flip above the anchor (or scroll) if it
+        // would run off the bottom.
+        function clampMenu(el, rect) {
+            if (!el) return;
+            const m = 8, vw = window.innerWidth, vh = window.innerHeight;
+            el.style.maxHeight = (vh - 2 * m) + 'px';
+            el.style.overflowY = 'auto';
+            el.style.left = '0px'; el.style.top = '0px'; // measure at natural size (a fixed box near the right edge shrinks)
+            const w = el.offsetWidth, h = el.offsetHeight;
+            let left = rect.left, top = rect.bottom + 4;
+            if (left + w > vw - m) left = vw - m - w;
+            if (left < m) left = m;
+            if (top + h > vh - m) {
+                const above = rect.top - 4 - h;
+                top = above >= m ? above : Math.max(m, vh - m - h);
+            }
+            el.style.left = left + 'px';
+            el.style.top = top + 'px';
+        }
+        window.__clampMenu = clampMenu;
+
         function openMenuFor(rootId, nodeId, anchorEl) {
             ensureMenu();
             menuRootId = rootId; menuTargetId = nodeId; menuAnchorEl = anchorEl;
@@ -6040,6 +6062,14 @@ function insertNewCheckboxLine(currentLine) {
             menuEl.style.left = rect.left + 'px';
             menuEl.classList.add('show');
             anchorEl.classList.add('show');
+            clampMenu(menuEl, rect);
+            if (!menuEl.__clampObs) {
+                // menu contents change (e.g. toggling a checkbox) -> re-fit
+                menuEl.__clampObs = new MutationObserver(function () {
+                    if (menuEl.classList.contains('show') && menuAnchorEl) clampMenu(menuEl, menuAnchorEl.getBoundingClientRect());
+                });
+                menuEl.__clampObs.observe(menuEl, { childList: true });
+            }
         }
 
         function deleteNode(rootId, nodeId) {
@@ -9730,6 +9760,7 @@ function insertNewCheckboxLine(currentLine) {
                 tableMenuEl.style.top = (r.bottom + 4) + 'px';
                 tableMenuEl.style.left = Math.max(4, Math.min(r.left, window.innerWidth - 200)) + 'px';
                 tableMenuEl.classList.add('show');
+                if (window.__clampMenu) window.__clampMenu(tableMenuEl, r);
             };
 
             function openTransferDialog(block, mode) {
