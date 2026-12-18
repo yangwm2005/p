@@ -89,7 +89,8 @@
       background: #fff;
       border-radius: 8px;
       box-shadow: 0 1px 3px rgba(0,0,0,0.08);
-      overflow: hidden;
+      overflow-x: auto; overflow-y: hidden;
+      overscroll-behavior-x: contain;   /* a sideways swipe must not trigger the browser Back gesture */
     }
 
     /* Month view */
@@ -571,6 +572,15 @@
     .board-add-input { margin: 0 8px 8px; border: 1px solid #667eea; border-radius: 8px; padding: 8px 10px; font-size: 13px; width: calc(100% - 16px); font-family: inherit; }
     .board-add-input:focus { outline: none; box-shadow: 0 0 0 3px rgba(102,126,234,0.15); }
     .board-empty { color: #9ca3af; font-size: 12px; text-align: center; padding: 10px; }
+
+    /* ── Session banner + toast ── */
+    .gcal-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; }
+    .gcal-banner button { background: #2563eb; color: #fff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .gcal-banner button:hover { background: #1d4ed8; }
+    .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1f2937; color: #fff; padding: 9px 18px; border-radius: 20px; font-size: 13px; z-index: 12000; box-shadow: 0 4px 16px rgba(0,0,0,0.25); }
+
+    /* week grid keeps a minimum width; a narrow window scrolls sideways instead of squeezing the days */
+    .time-grid.week { min-width: 640px; }
   </style>
 </head>
 <body>
@@ -625,6 +635,8 @@
       <span id="periodLabel" class="period-label"></span>
     </div>
   </div>
+
+  <div class="gcal-banner hidden" id="gcalBanner"></div>
 
   <div class="calendar-container">
     <div id="calendarContent">
@@ -766,6 +778,7 @@
   let itemModalState = null;  // state of the New/Edit modal
   let splitDay = false;       // Day view: dock the details panel as the right half of the window
   try { splitDay = localStorage.getItem('gcalSplitDay') === '1'; } catch(e) {}
+  let pendingSlide = 0;       // direction of the last week/day/month change, used for the slide animation
   let boardCards = [];        // tasks currently drawn as cards
   let boardDone = [];         // completed tasks (loaded when 'Show completed' is on)
   let boardShowDone = false;
@@ -794,6 +807,57 @@
     } catch(e) {}
   }
 
+  const GCAL_EXPIRED_MSG = 'Your Google session expired. Please click "Sign in with Google" again.';
+  let gcalTokenWaiters = [];   // promises waiting for a fresh token
+  let gcalFetchSeq = 0;        // newest events request wins when several are in flight
+
+  function gcalTokenValid() { return !!gcalAccessToken && Date.now() < gcalTokenExpiry; }
+
+  function gcalFlushWaiters(err) {
+    const w = gcalTokenWaiters; gcalTokenWaiters = [];
+    w.forEach(x => err ? x.reject(err) : x.resolve());
+  }
+
+  // The session ran out and could not be renewed quietly: say so clearly and offer one click to fix it
+  function gcalOnExpired() {
+    gcalSetStatus('error', '⚠ Session expired');
+    gcalShow('gcalSigninBtn'); gcalHide('gcalRefreshBtn');
+    const b = document.getElementById('gcalBanner');
+    b.innerHTML = '<span>⚠ Your Google session has expired, so new data cannot be loaded or saved.</span>'
+                + '<button id="gcalBannerBtn">Sign in again</button>';
+    b.classList.remove('hidden');
+    document.getElementById('gcalBannerBtn').addEventListener('click', gcalSignIn);
+  }
+  function gcalHideBanner() { document.getElementById('gcalBanner').classList.add('hidden'); }
+
+  // Resolves as soon as there is a valid token. If it has expired, ask Google quietly and wait (max 10 s).
+  function ensureToken() {
+    if (gcalTokenValid()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve: () => { clearTimeout(waiter.timer); resolve(); },
+        reject:  e  => { clearTimeout(waiter.timer); reject(e); },
+      };
+      waiter.timer = setTimeout(() => {
+        gcalTokenWaiters = gcalTokenWaiters.filter(x => x !== waiter);
+        gcalSilentPending = false;
+        gcalOnExpired();
+        reject(new Error(GCAL_EXPIRED_MSG));
+      }, 10000);
+      gcalTokenWaiters.push(waiter);
+      if (!gcalSilentPending) {
+        if (!gcalTokenClient && !gcalInitClient()) {
+          gcalFlushWaiters(new Error(GCAL_EXPIRED_MSG));
+          gcalOnExpired();
+          return;
+        }
+        gcalSilentPending = true;
+        try { gcalTokenClient.requestAccessToken({ prompt: '' }); }
+        catch(e) { gcalSilentPending = false; gcalFlushWaiters(new Error(GCAL_EXPIRED_MSG)); gcalOnExpired(); }
+      }
+    });
+  }
+
   // Quietly ask Google for a fresh token (no popup if the user already granted access)
   function gcalSilentRefresh() {
     if (gcalSilentPending) return;
@@ -802,6 +866,16 @@
     try { gcalTokenClient.requestAccessToken({ prompt: '' }); }
     catch(e) { gcalSilentPending = false; }
   }
+
+  // After the computer wakes up or the tab comes back, renew a token that is about to run out
+  let gcalLastStaleCheck = 0;
+  function gcalRefreshIfStale() {
+    if (document.hidden || !isAuthorized || !gcalWasSignedIn()) return;
+    if (Date.now() - gcalLastStaleCheck < 30000) return;
+    gcalLastStaleCheck = Date.now();
+    if (!gcalAccessToken || Date.now() > gcalTokenExpiry - 5 * 60 * 1000) gcalSilentRefresh();
+  }
+  document.addEventListener('visibilitychange', gcalRefreshIfStale);
 
   // Refresh ~2 minutes before the token expires so the user never sees "expired"
   function gcalScheduleRefresh() {
@@ -863,11 +937,12 @@
       callback:   gcalHandleToken,
       error_callback: (e) => {
         gcalSilentPending = false;
-        // A failed silent refresh just means the user needs to click Sign in again
-        if (gcalAccessToken && Date.now() < gcalTokenExpiry) return;
-        gcalSetStatus('disconnected', 'Please sign in');
-        gcalShow('gcalSigninBtn');
         console.warn('GCal auth error:', e);
+        gcalFlushWaiters(new Error(GCAL_EXPIRED_MSG));
+        // A failed silent refresh just means the user needs to click Sign in again
+        if (gcalTokenValid()) return;
+        if (isAuthorized) { gcalOnExpired(); }
+        else { gcalSetStatus('disconnected', 'Please sign in'); gcalShow('gcalSigninBtn'); }
       }
     });
     return true;
@@ -877,22 +952,24 @@
     gcalSilentPending = false;
     if (resp.error) {
       // Silent reconnect failed (e.g. not logged in to Google) → show the button quietly
-      gcalSetStatus('disconnected', 'Please sign in');
-      gcalShow('gcalSigninBtn');
+      gcalFlushWaiters(new Error(GCAL_EXPIRED_MSG));
+      if (isAuthorized) { gcalOnExpired(); }
+      else { gcalSetStatus('disconnected', 'Please sign in'); gcalShow('gcalSigninBtn'); }
       return;
     }
-    const firstConnect = !gcalAccessToken;
+    const hadWaiters = gcalTokenWaiters.length > 0;
     gcalAccessToken = resp.access_token;
     gcalTokenExpiry = Date.now() + (resp.expires_in - 60) * 1000;
     gcalSetSignedInFlag(true);
     gcalScheduleRefresh();
     gcalHide('gcalSigninBtn');
-    if (firstConnect) {
+    gcalHideBanner();
+    gcalFlushWaiters();                 // whoever was waiting for the token carries on by itself
+    if (!isAuthorized) {
       gcalSetStatus('loading', '⏳ Fetching calendars…');
-      gcalFetchCalendars();
-    } else {
-      // Background token refresh: just reload data, no flicker
-      gcalFetchEvents().then(loadGoogleTasks).then(render);
+      gcalFetchCalendars();             // first connection
+    } else if (!hadWaiters) {
+      refreshAll();                     // background renewal or "Sign in again": reload what is on screen
     }
   }
 
@@ -928,6 +1005,7 @@
       '<div class="empty-state">Please click "Sign in with Google" to connect your account</div>';
     document.getElementById('authStatus').textContent = 'Not signed in';
     gcalTaskLists = [];
+    gcalHideBanner();
     gcalHide('newBtn');
     itemModalState = null;
     syncDrawerLayout();
@@ -1044,21 +1122,17 @@
   // Fetch events for current view range
   // ============================================================
   async function gcalFetchEvents() {
-    if (!gcalAccessToken || Date.now() > gcalTokenExpiry) {
-      // Try a quiet re-connect first; the callback reloads everything on success
-      if (gcalWasSignedIn()) {
-        gcalSetStatus('loading', '⏳ Reconnecting…');
-        gcalAccessToken = '';
-        gcalSilentRefresh();
-      } else {
-        gcalSetStatus('disconnected', 'Please sign in');
-      }
-      gcalShow('gcalSigninBtn'); gcalHide('gcalSignoutBtn'); gcalHide('gcalRefreshBtn');
-      return;
+    const seq = ++gcalFetchSeq;
+    if (!gcalTokenValid()) {
+      gcalSetStatus('loading', '⏳ Reconnecting…');
+      try { await ensureToken(); }
+      catch(e) { if (seq === gcalFetchSeq) { gcalOnExpired(); render(); } return; }
+      if (seq !== gcalFetchSeq) return;
     }
 
     gcalSetStatus('loading', '⏳ Loading events…');
-    gcalEvents = {};
+    const local = {};
+    let failed = 0;
 
     const range = getDateRangeForView(currentView, currentDate);
     const tMin = new Date(range.start); tMin.setDate(tMin.getDate() - 7);
@@ -1066,6 +1140,7 @@
 
     const activeCals = gcalCalendars.filter(c => c.active);
     if (!activeCals.length) {
+      gcalEvents = {};
       gcalSetStatus('connected', '✓ Connected (no calendars selected)');
       gcalShow('gcalSignoutBtn'); gcalShow('gcalRefreshBtn'); gcalHide('gcalSigninBtn');
       isAuthorized = true;
@@ -1083,7 +1158,7 @@
                 maxResults: 500, fields: 'items(id,summary,description,start,end,htmlLink)'
             });
         const r = await fetch(url, { headers: { Authorization: 'Bearer ' + gcalAccessToken } });
-        if (!r.ok) return;
+        if (!r.ok) { failed++; console.warn('GCal events failed for', cal.summary, r.status); return; }
         const data = await r.json();
         (data.items || []).forEach(ev => {
           const isAllDay = !!ev.start?.date;
@@ -1100,8 +1175,8 @@
             let cur = new Date(s);
             while (cur <= e) {
               const dk = fdk(cur);
-              if (!gcalEvents[dk]) gcalEvents[dk] = [];
-              gcalEvents[dk].push({ id:ev.id, title:ev.summary||'(No title)',
+              if (!local[dk]) local[dk] = [];
+              local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
                 start:fdk(s), end:fdk(e), color:cal.color, calendarId:cal.id,
                 allDay:true, htmlLink:ev.htmlLink||'', description:ev.description||'' });
               cur.setDate(cur.getDate() + 1);
@@ -1109,15 +1184,19 @@
           } else {
             const dk   = fdk(startDt);
             const hour = startDt.getHours();
-            if (!gcalEvents[dk]) gcalEvents[dk] = [];
-            gcalEvents[dk].push({ id:ev.id, title:ev.summary||'(No title)',
+            if (!local[dk]) local[dk] = [];
+            local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
               startDt, endDt, color:cal.color, calendarId:cal.id, allDay:false,
               hour, startStr, endStr, htmlLink:ev.htmlLink||'', description:ev.description||'' });
           }
         });
       }));
 
-      gcalSetStatus('connected', `✓ Connected · ${Object.values(gcalEvents).flat().length} events`);
+      if (seq !== gcalFetchSeq) return;          // a newer request took over (fast navigation)
+      gcalEvents = local;
+      const n = Object.values(gcalEvents).flat().length;
+      if (failed) gcalSetStatus('error', `⚠ ${failed} calendar(s) failed to load · ${n} events`);
+      else gcalSetStatus('connected', `✓ Connected · ${n} events`);
       gcalShow('gcalSignoutBtn'); gcalShow('gcalRefreshBtn'); gcalHide('gcalSigninBtn');
       isAuthorized = true;
       document.getElementById('authStatus').textContent = 'Connected';
@@ -1126,6 +1205,7 @@
       console.warn('GCal fetch events:', e);
     }
 
+    if (seq !== gcalFetchSeq) return;
     render();
   }
 
@@ -1136,16 +1216,32 @@
   function escAttr(s) { return esc(s).replace(/"/g, '&quot;'); }
   function pad2(n) { return String(n).padStart(2, '0'); }
   function fmtTime(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  let toastTimer = null;
+  function showToast(msg) {
+    let t = document.getElementById('toast');
+    if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); }
+    t.textContent = msg;
+    t.style.display = 'block';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.style.display = 'none'; }, 2200);
+  }
+
+  // If the saved event falls outside what is on screen, jump to its date so it is visible
+  function revealDate(dateKey) {
+    if (!dateKey || currentView === 'board') return;
+    const range = getDateRangeForView(currentView, currentDate);
+    if (dateKey < fdk(range.start) || dateKey > fdk(range.end)) currentDate = pdk(dateKey);
+  }
+
   function addDaysKey(key, n) { const d = pdk(key); d.setDate(d.getDate() + n); return fdk(d); }
 
-  async function gcalApi(method, url, body) {
-    if (!gcalAccessToken || Date.now() > gcalTokenExpiry) {
-      throw new Error('Your Google session expired. Please click "Sign in with Google" again.');
-    }
+  async function gcalApi(method, url, body, retried) {
+    await ensureToken();     // renews quietly if needed; otherwise throws a clear "session expired" error
     const headers = { Authorization: 'Bearer ' + gcalAccessToken };
     if (body) headers['Content-Type'] = 'application/json';
     const r = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
     if (r.status === 204) return null;
+    if (r.status === 401 && !retried) { gcalTokenExpiry = 0; return gcalApi(method, url, body, true); }
     let data = null;
     try { data = await r.json(); } catch(e) {}
     if (!r.ok) {
@@ -1400,10 +1496,13 @@
     if (!title) { err.textContent = 'Please enter a title.'; return; }
     const btn = byId('imSave');
     btn.disabled = true; btn.textContent = 'Saving…';
+    const savedDate = st.kind === 'task' ? '' : byId('imStartDate').value;
     try {
       if (st.kind === 'task') await saveTaskFromModal(st, title);
       else await saveEventFromModal(st, title);
       closeItemModal(true);
+      revealDate(savedDate);
+      showToast(st.kind === 'task' ? '✓ Task saved' : '✓ Event saved');
       await refreshAll();
     } catch(e) {
       err.textContent = e.message || String(e);
@@ -1561,8 +1660,7 @@
       });
       googleTasks = all;
     } catch(err) {
-      console.warn('Tasks loading failed:', err);
-      googleTasks = [];
+      console.warn('Tasks loading failed:', err);   // keep what is on screen instead of wiping it
     }
   }
 
@@ -1681,6 +1779,11 @@
     else renderDayView();
 
     renderTasksPanel();
+    if (pendingSlide) {
+      const dir = pendingSlide; pendingSlide = 0;
+      const root = document.getElementById('calendarContent');
+      if (root.animate) root.animate([{ transform: `translateX(${dir * 36}px)`, opacity: 0.3 }, { transform: 'none', opacity: 1 }], { duration: 200, easing: 'ease-out' });
+    }
   }
 
   function updatePeriodLabel() {
@@ -1810,7 +1913,7 @@
     for (let h = 0; h < 24; h++) hours.push(h);
     const single = days.length === 1;
 
-    let html = '<div class="time-grid">';
+    let html = `<div class="time-grid${single ? '' : ' week'}">`;
     html += '<div class="time-header"><div class="time-gutter"></div>';
     days.forEach(d => {
       const label = d.toLocaleDateString('en-US', single
@@ -2181,12 +2284,65 @@
   });
 
   function navigate(direction) {
+    if (currentView === 'board') return;
     if (currentView === 'month') currentDate.setMonth(currentDate.getMonth() + direction);
     else if (currentView === 'week') currentDate.setDate(currentDate.getDate() + direction * 7);
     else currentDate.setDate(currentDate.getDate() + direction);
+    pendingSlide = direction;
+    updatePeriodLabel();
     if (isAuthorized) gcalFetchEvents();
     else render();
   }
+
+  // ── Move through weeks / days by scrolling sideways, swiping, or with the arrow keys ──
+  function initSwipeNav() {
+    const root = document.getElementById('calendarContent');
+    const box  = root.closest('.calendar-container');
+    const navView = () => currentView === 'week' || currentView === 'day';
+    const sideScrollable = () => box.scrollWidth > box.clientWidth + 1;   // narrow window: let the grid scroll itself
+
+    // trackpad / mouse-wheel sideways scrolling
+    let acc = 0, fired = false, idleT = null;
+    root.addEventListener('wheel', e => {
+      if (!isAuthorized || !navView()) return;
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;     // mostly vertical: normal scrolling
+      if (sideScrollable()) return;
+      e.preventDefault();
+      clearTimeout(idleT);
+      idleT = setTimeout(() => { acc = 0; fired = false; }, 180);   // a new gesture starts after a short pause
+      if (fired) return;                                          // ignore the inertia tail of the same swipe
+      acc += e.deltaX;
+      if (Math.abs(acc) > 80) { fired = true; navigate(acc > 0 ? 1 : -1); }
+    }, { passive: false });
+
+    // touch swipe
+    let tx = 0, ty = 0, tt = 0, tracking = false;
+    root.addEventListener('touchstart', e => {
+      tracking = e.touches.length === 1;
+      if (!tracking) return;
+      tx = e.touches[0].clientX; ty = e.touches[0].clientY; tt = Date.now();
+    }, { passive: true });
+    root.addEventListener('touchend', e => {
+      if (!tracking) return;
+      tracking = false;
+      if (!isAuthorized || !navView() || sideScrollable()) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - tx, dy = t.clientY - ty;
+      if (Math.abs(dx) > 70 && Math.abs(dx) > 1.8 * Math.abs(dy) && Date.now() - tt < 700) navigate(dx < 0 ? 1 : -1);
+    }, { passive: true });
+
+    // ← / → keys
+    document.addEventListener('keydown', e => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+      if (!isAuthorized || currentView === 'board') return;
+      e.preventDefault();
+      navigate(e.key === 'ArrowRight' ? 1 : -1);
+    });
+  }
+  initSwipeNav();
 
   // ============================================================
   // Init on load
