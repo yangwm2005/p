@@ -559,6 +559,43 @@
 
   const GCAL_SCOPE = 'https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/tasks.readonly';
 
+  // ── Built-in Client ID ─────────────────────────────────────
+  // Paste your Google OAuth Client ID here ONCE. A Client ID is not a secret;
+  // it is meant to be public in browser apps. When this is filled in, the
+  // Setup button is hidden and everyone just clicks "Sign in with Google".
+  // Leave it empty to fall back to the manual Setup / Client ID dialog.
+  const GCAL_BUILTIN_CLIENT_ID = '';
+
+  const GCAL_SIGNED_IN_KEY = 'gcalWasSignedIn';
+  let gcalRefreshTimer = null;
+  let gcalSilentPending = false;
+
+  function gcalWasSignedIn() {
+    try { return localStorage.getItem(GCAL_SIGNED_IN_KEY) === '1'; } catch(e) { return false; }
+  }
+  function gcalSetSignedInFlag(on) {
+    try {
+      if (on) localStorage.setItem(GCAL_SIGNED_IN_KEY, '1');
+      else localStorage.removeItem(GCAL_SIGNED_IN_KEY);
+    } catch(e) {}
+  }
+
+  // Quietly ask Google for a fresh token (no popup if the user already granted access)
+  function gcalSilentRefresh() {
+    if (gcalSilentPending) return;
+    if (!gcalTokenClient && !gcalInitClient()) return;
+    gcalSilentPending = true;
+    try { gcalTokenClient.requestAccessToken({ prompt: '' }); }
+    catch(e) { gcalSilentPending = false; }
+  }
+
+  // Refresh ~2 minutes before the token expires so the user never sees "expired"
+  function gcalScheduleRefresh() {
+    clearTimeout(gcalRefreshTimer);
+    const ms = Math.max(gcalTokenExpiry - Date.now() - 2 * 60 * 1000, 30 * 1000);
+    gcalRefreshTimer = setTimeout(gcalSilentRefresh, ms);
+  }
+
   // ============================================================
   // Helpers
   // ============================================================
@@ -577,14 +614,20 @@
   }
 
   function gcalSaveState() {
-    localStorage.setItem('gcalClientId',  gcalClientId);
-    localStorage.setItem('gcalCalendars', JSON.stringify(gcalCalendars));
+    try {
+      if (!GCAL_BUILTIN_CLIENT_ID) localStorage.setItem('gcalClientId', gcalClientId);
+      localStorage.setItem('gcalCalendars', JSON.stringify(gcalCalendars));
+    } catch(e) {}
   }
   function gcalLoadState() {
-    gcalClientId = localStorage.getItem('gcalClientId') || '';
-    const c = localStorage.getItem('gcalCalendars');
-    if (c) gcalCalendars = JSON.parse(c);
+    try {
+      gcalClientId = GCAL_BUILTIN_CLIENT_ID || localStorage.getItem('gcalClientId') || '';
+      const c = localStorage.getItem('gcalCalendars');
+      if (c) gcalCalendars = JSON.parse(c);
+    } catch(e) {}
     if (gcalClientId) document.getElementById('gcalClientIdInput').value = gcalClientId;
+    // With a built-in Client ID there is nothing to set up, so hide the Setup button
+    if (GCAL_BUILTIN_CLIENT_ID) gcalHide('gcalSetupBtn');
   }
 
   function gcalSetStatus(state, text) {
@@ -605,7 +648,11 @@
       scope:      GCAL_SCOPE,
       callback:   gcalHandleToken,
       error_callback: (e) => {
-        gcalSetStatus('error', '✗ Auth error');
+        gcalSilentPending = false;
+        // A failed silent refresh just means the user needs to click Sign in again
+        if (gcalAccessToken && Date.now() < gcalTokenExpiry) return;
+        gcalSetStatus('disconnected', 'Please sign in');
+        gcalShow('gcalSigninBtn');
         console.warn('GCal auth error:', e);
       }
     });
@@ -613,23 +660,45 @@
   }
 
   function gcalHandleToken(resp) {
-    if (resp.error) { gcalSetStatus('error', '✗ ' + resp.error); return; }
+    gcalSilentPending = false;
+    if (resp.error) {
+      // Silent reconnect failed (e.g. not logged in to Google) → show the button quietly
+      gcalSetStatus('disconnected', 'Please sign in');
+      gcalShow('gcalSigninBtn');
+      return;
+    }
+    const firstConnect = !gcalAccessToken;
     gcalAccessToken = resp.access_token;
     gcalTokenExpiry = Date.now() + (resp.expires_in - 60) * 1000;
-    gcalSetStatus('loading', '⏳ Fetching calendars…');
+    gcalSetSignedInFlag(true);
+    gcalScheduleRefresh();
     gcalHide('gcalSigninBtn');
-    gcalFetchCalendars();
+    if (firstConnect) {
+      gcalSetStatus('loading', '⏳ Fetching calendars…');
+      gcalFetchCalendars();
+    } else {
+      // Background token refresh: just reload data, no flicker
+      gcalFetchEvents().then(loadGoogleTasks).then(render);
+    }
   }
 
   function gcalSignIn() {
-    if (!gcalInitClient()) {
-      gcalSetStatus('error', '✗ No Client ID — click Setup');
+    if (!gcalClientId) {
+      // Only reachable when there is no built-in ID
+      document.getElementById('gcalSetupBtn').click();
       return;
     }
-    gcalTokenClient.requestAccessToken({ prompt: 'consent' });
+    if (!gcalInitClient()) {
+      gcalSetStatus('loading', '⏳ Loading Google sign-in…');
+      return;
+    }
+    // prompt '' = only show the consent screen when Google actually needs it
+    gcalTokenClient.requestAccessToken({ prompt: '' });
   }
 
   function gcalSignOut() {
+    clearTimeout(gcalRefreshTimer);
+    gcalSetSignedInFlag(false);
     if (gcalAccessToken && window.google?.accounts?.oauth2) {
       window.google.accounts.oauth2.revoke(gcalAccessToken);
     }
@@ -755,7 +824,14 @@
   // ============================================================
   async function gcalFetchEvents() {
     if (!gcalAccessToken || Date.now() > gcalTokenExpiry) {
-      gcalSetStatus('error', '✗ Token expired — sign in again');
+      // Try a quiet re-connect first; the callback reloads everything on success
+      if (gcalWasSignedIn()) {
+        gcalSetStatus('loading', '⏳ Reconnecting…');
+        gcalAccessToken = '';
+        gcalSilentRefresh();
+      } else {
+        gcalSetStatus('disconnected', 'Please sign in');
+      }
       gcalShow('gcalSigninBtn'); gcalHide('gcalSignoutBtn'); gcalHide('gcalRefreshBtn');
       return;
     }
@@ -956,7 +1032,7 @@
     gcalClientId = id;
     gcalSaveState();
     document.getElementById('gcalModal').classList.add('hidden');
-    gcalSetStatus('disconnected', 'Client ID saved — sign in');
+    gcalSetStatus('disconnected', 'Ready — click Sign in');
     gcalShow('gcalSigninBtn');
     gcalInitClient();
   });
@@ -1350,14 +1426,15 @@
     gcalLoadState();
     if (gcalClientId) {
       gcalShow('gcalSigninBtn');
-      gcalSetStatus('disconnected', 'Client ID saved — sign in');
+      gcalSetStatus('disconnected', gcalWasSignedIn() ? '⏳ Reconnecting…' : 'Ready — click Sign in');
       const waitForGIS = setInterval(() => {
         if (window.google?.accounts?.oauth2) {
           clearInterval(waitForGIS);
           gcalInitClient();
-          if (gcalTokenClient) {
-            try { gcalTokenClient.requestAccessToken({ prompt: '' }); } catch(e) { /* silent fail */ }
-          }
+          // Only auto-reconnect if this browser has signed in before;
+          // first-time visitors just see a clean "Sign in with Google" button.
+          if (gcalWasSignedIn()) gcalSilentRefresh();
+          else gcalSetStatus('disconnected', 'Ready — click Sign in');
         }
       }, 300);
     }
