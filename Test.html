@@ -518,6 +518,22 @@
     .dr-note { background: #fff7ed; color: #9a3412; font-size: 13px; border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
     .dr-link { margin-top: 8px; width: 100%; }
     @media (max-width: 600px) { .drawer { width: 100vw; } }
+
+    /* ── Overlapping events: side by side ── */
+    .time-event { right: auto; box-shadow: 0 0 0 1px #fff; }
+    .time-event:hover { z-index: 6; }
+    .time-event.tall { white-space: normal; }
+    .time-event .te-time { font-weight: 700; margin-right: 2px; }
+
+    /* ── Day split view: calendar on the left half, details on the right half ── */
+    .nav .split-btn { font-weight: 600; }
+    .nav .split-btn.on { background: #e0e7ff; border-color: #818cf8; color: #3730a3; }
+    body.split .app { max-width: none; margin: 0; width: calc(50vw - 16px); }
+    body.split .drawer { width: 50vw; box-shadow: none; border-left: 1px solid #e5e7eb; }
+    body.split .time-body { max-height: calc(100vh - 300px); }
+    .drawer-empty { display: none; flex: 1; align-items: center; justify-content: center; text-align: center; color: #9ca3af; padding: 24px; font-size: 14px; line-height: 1.8; }
+    .drawer.empty .drawer-empty { display: flex; }
+    .drawer.empty .drawer-head, .drawer.empty .drawer-body, .drawer.empty .drawer-foot { display: none; }
   </style>
 </head>
 <body>
@@ -564,6 +580,7 @@
     </div>
     <div class="nav">
       <button id="newBtn" class="new-btn hidden">＋ New</button>
+      <button id="splitBtn" class="split-btn hidden" title="Day view: calendar on the left half, details on the right half">◧ Split</button>
       <button id="prevBtn">‹ Previous</button>
       <button id="todayBtn" class="today-btn">Today</button>
       <button id="nextBtn">Next ›</button>
@@ -613,6 +630,7 @@
 <!-- Right-side drawer: view / edit / create events and tasks -->
 <aside class="drawer" id="itemDrawer" aria-hidden="true">
   <div class="drawer-bar" id="drBar"></div>
+  <div class="drawer-empty" id="drEmpty">Click an event or task<br>to view or edit it here,<br>or press ＋ New.</div>
   <div class="drawer-head">
     <span class="drawer-kind" id="imHeading">Event</span>
     <button class="drawer-x" id="imClose" title="Close (Esc)">✕</button>
@@ -708,6 +726,8 @@
   let renderedItems = [];     // items currently drawn on screen (events + tasks)
   let gcalTaskLists = [];     // [{id,title}]
   let itemModalState = null;  // state of the New/Edit modal
+  let splitDay = false;       // Day view: dock the details panel as the right half of the window
+  try { splitDay = localStorage.getItem('gcalSplitDay') === '1'; } catch(e) {}
 
   // ── Built-in Client ID ─────────────────────────────────────
   // Paste your Google OAuth Client ID here ONCE. A Client ID is not a secret;
@@ -865,6 +885,8 @@
     document.getElementById('authStatus').textContent = 'Not signed in';
     gcalTaskLists = [];
     gcalHide('newBtn');
+    itemModalState = null;
+    syncDrawerLayout();
   }
 
   // ============================================================
@@ -1226,11 +1248,36 @@
 
     const drawer = byId('itemDrawer');
     drawer.classList.add('open');
+    drawer.classList.remove('empty');
     drawer.setAttribute('aria-hidden', 'false');
     autosizeDesc();
     setTimeout(autosizeDesc, 260);
     if (!editing) setTimeout(() => byId('imTitle').focus(), 80);
     byId('itemDrawer').querySelector('.drawer-body').scrollTop = 0;
+  }
+
+  // Split mode (Day view only): the drawer stays docked on the right half, empty when nothing is selected
+  function splitCanShow() { return isAuthorized && currentView === 'day' && window.innerWidth >= 900; }
+  function splitActive() { return splitDay && splitCanShow(); }
+
+  function syncDrawerLayout() {
+    const active = splitActive();
+    document.body.classList.toggle('split', active);
+    const drawer = byId('itemDrawer');
+    if (active) {
+      drawer.classList.add('open');
+      drawer.setAttribute('aria-hidden', 'false');
+      drawer.classList.toggle('empty', !itemModalState);
+    } else {
+      drawer.classList.remove('empty');
+      if (!itemModalState) {
+        drawer.classList.remove('open');
+        drawer.setAttribute('aria-hidden', 'true');
+      }
+    }
+    const sb = byId('splitBtn');
+    sb.classList.toggle('hidden', !splitCanShow());
+    sb.classList.toggle('on', splitDay);
   }
 
   function closeItemModal(force) {
@@ -1239,6 +1286,7 @@
     drawer.classList.remove('open');
     drawer.setAttribute('aria-hidden', 'true');
     itemModalState = null;
+    syncDrawerLayout();
   }
 
   async function saveEventFromModal(st, title) {
@@ -1374,6 +1422,12 @@
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape' && itemModalState) closeItemModal();
     });
+    byId('splitBtn').addEventListener('click', () => {
+      splitDay = !splitDay;
+      try { localStorage.setItem('gcalSplitDay', splitDay ? '1' : '0'); } catch(e) {}
+      syncDrawerLayout();
+    });
+    window.addEventListener('resize', syncDrawerLayout);
   }
 
   // ============================================================
@@ -1524,6 +1578,7 @@
   function render() {
     updatePeriodLabel();
     byId('newBtn').classList.toggle('hidden', !isAuthorized);
+    syncDrawerLayout();
     renderedItems = [];
     if (!isAuthorized) {
       document.getElementById('calendarContent').innerHTML =
@@ -1566,6 +1621,7 @@
 
   function setView(v) {
     currentView = v;
+    syncDrawerLayout();
     document.querySelectorAll('.view-tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
     if (isAuthorized) gcalFetchEvents();
     else render();
@@ -1634,6 +1690,28 @@
   // ============================================================
   // Week / Day views (shared grid with a proper all-day row)
   // ============================================================
+  // Put overlapping events side by side (like Google Calendar) so every block stays visible
+  function layoutOverlaps(items) {
+    items.sort((a, b) => a.s - b.s || b.e - a.e);
+    let cluster = [], clusterEnd = -1;
+    const flush = () => {
+      const cols = [];
+      cluster.forEach(it => {
+        let c = cols.findIndex(end => end <= it.s);
+        if (c === -1) { c = cols.length; cols.push(0); }
+        cols[c] = it.e;
+        it.col = c;
+      });
+      cluster.forEach(it => { it.n = cols.length; });
+    };
+    items.forEach(it => {
+      if (cluster.length && it.s >= clusterEnd) { flush(); cluster = []; clusterEnd = -1; }
+      cluster.push(it);
+      clusterEnd = Math.max(clusterEnd, it.e);
+    });
+    if (cluster.length) flush();
+  }
+
   function renderTimeGrid(days) {
     const today = new Date();
     const hours = [];
@@ -1674,13 +1752,22 @@
       html += `<div class="day-column" data-date="${fdk(d)}">`;
       hours.forEach(() => { html += '<div class="hour-line"></div>'; });
 
-      getEventsForDate(d).filter(ev => !ev.allDay).forEach(ev => {
+      const timed = getEventsForDate(d).filter(ev => !ev.allDay).map(ev => {
+        const st = ev.start.getHours() + ev.start.getMinutes() / 60;
+        let en = isSameDay(ev.start, ev.end) ? ev.end.getHours() + ev.end.getMinutes() / 60 : 24;
+        en = Math.max(en, st + 0.4);   // at least ~20px tall, so short events still count as overlapping
+        return { ev, s: st, e: en };
+      });
+      layoutOverlaps(timed);
+      timed.forEach(t => {
+        const ev = t.ev;
         const idx = regItem(ev);
-        const startHour = ev.start.getHours() + ev.start.getMinutes() / 60;
-        const endHour = isSameDay(ev.start, ev.end) ? ev.end.getHours() + ev.end.getMinutes() / 60 : 24;
-        const top = startHour * 50;
-        const height = Math.max((endHour - startHour) * 50, 20);
-        html += `<div class="time-event" style="top:${top}px;height:${height}px;background:${ev.color || '#2563eb'};" data-item="${idx}" title="${escAttr(ev.title)}">${esc(ev.title)}</div>`;
+        const top = t.s * 50;
+        const height = (t.e - t.s) * 50;
+        const w = 100 / t.n;
+        const left = t.col * w;
+        const range = fmtTime(ev.start) + (isSameDay(ev.start, ev.end) ? '–' + fmtTime(ev.end) : '');
+        html += `<div class="time-event${height >= 40 ? ' tall' : ''}" style="top:${top}px;height:${height}px;left:calc(${left}% + 2px);width:calc(${w}% - 4px);background:${ev.color || '#2563eb'};" data-item="${idx}" title="${escAttr(range + '  ' + ev.title)}"><span class="te-time">${range}</span> ${esc(ev.title)}</div>`;
       });
 
       html += '</div>';
@@ -1769,6 +1856,7 @@
       document.querySelectorAll('.view-tabs button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       currentView = btn.dataset.view;
+      syncDrawerLayout();
       if (isAuthorized) gcalFetchEvents();
       else render();
     });
