@@ -538,6 +538,39 @@
     /* ── Open panel pushes the calendar aside, so the whole calendar stays visible ── */
     body.drawer-open .app { max-width: none; margin: 0; width: calc(100% - 420px); }   /* 420px = panel width */
     body.drawer-open.split .app { width: calc(50vw - 16px); }
+
+    /* ── Kanban board (task lists as columns) ── */
+    .board-toolbar { display: flex; align-items: center; gap: 16px; padding: 10px 14px; border-bottom: 1px solid #e5e7eb; background: #f9fafb; font-size: 13px; color: #4b5563; flex-wrap: wrap; }
+    .board-toolbar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+    .board-hint { color: #9ca3af; font-size: 12px; margin-left: auto; }
+    .board { display: flex; gap: 12px; padding: 12px; overflow-x: auto; align-items: flex-start; min-height: 420px; background: #f5f7fa; }
+    .board-col { flex: 0 0 280px; background: #eceef3; border-radius: 10px; display: flex; flex-direction: column; max-height: calc(100vh - 250px); }
+    .board-col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px 6px; font-weight: 700; font-size: 13px; color: #374151; }
+    .board-col.done .board-col-head { color: #065f46; }
+    .board-col-count { background: #fff; border-radius: 10px; padding: 1px 8px; font-size: 12px; color: #6b7280; font-weight: 600; }
+    .board-cards { padding: 4px 8px 8px; overflow-y: auto; min-height: 44px; display: flex; flex-direction: column; gap: 8px; flex: 1; border-radius: 8px; }
+    .board-card { background: #fff; border-radius: 8px; padding: 9px 10px; box-shadow: 0 1px 2px rgba(0,0,0,0.12); display: flex; gap: 8px; cursor: pointer; border-left: 3px solid #d97706; }
+    .board-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.18); }
+    .board-card.sub { margin-left: 14px; }
+    .board-card.dragging { opacity: 0.4; }
+    .board-card.drop-before { box-shadow: 0 -4px 0 0 #667eea; }
+    .board-cards.drop-end { box-shadow: inset 0 -4px 0 0 #667eea; }
+    .board-card.done { border-left-color: #10b981; }
+    .board-card.done .bc-title { text-decoration: line-through; color: #9ca3af; }
+    .bc-check { width: 16px; height: 16px; border: 2px solid #d1d5db; border-radius: 50%; flex-shrink: 0; margin-top: 1px; cursor: pointer; }
+    .bc-check:hover { border-color: #10b981; }
+    .bc-check.on { background: #10b981; border-color: #10b981; }
+    .bc-main { min-width: 0; flex: 1; }
+    .bc-title { font-size: 13px; font-weight: 600; color: #1f2937; word-break: break-word; }
+    .bc-notes { font-size: 12px; color: #6b7280; margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
+    .bc-due { display: inline-block; margin-top: 6px; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: #f3f4f6; color: #4b5563; }
+    .bc-due.overdue { background: #fee2e2; color: #991b1b; }
+    .bc-due.today { background: #fef3c7; color: #92400e; }
+    .board-add { margin: 0 8px 8px; border: none; background: transparent; color: #6b7280; padding: 8px; border-radius: 8px; text-align: left; cursor: pointer; font-size: 13px; }
+    .board-add:hover { background: #dfe2e9; }
+    .board-add-input { margin: 0 8px 8px; border: 1px solid #667eea; border-radius: 8px; padding: 8px 10px; font-size: 13px; width: calc(100% - 16px); font-family: inherit; }
+    .board-add-input:focus { outline: none; box-shadow: 0 0 0 3px rgba(102,126,234,0.15); }
+    .board-empty { color: #9ca3af; font-size: 12px; text-align: center; padding: 10px; }
   </style>
 </head>
 <body>
@@ -581,6 +614,7 @@
       <button data-view="month">Month</button>
       <button data-view="week" class="active">Week</button>
       <button data-view="day">Day</button>
+      <button data-view="board" title="Kanban board of your Google Tasks">Board</button>
     </div>
     <div class="nav">
       <button id="newBtn" class="new-btn hidden">＋ New</button>
@@ -732,6 +766,12 @@
   let itemModalState = null;  // state of the New/Edit modal
   let splitDay = false;       // Day view: dock the details panel as the right half of the window
   try { splitDay = localStorage.getItem('gcalSplitDay') === '1'; } catch(e) {}
+  let boardCards = [];        // tasks currently drawn as cards
+  let boardDone = [];         // completed tasks (loaded when 'Show completed' is on)
+  let boardShowDone = false;
+  let boardDrag = null;       // task being dragged
+  let boardKeepAdd = null;    // keep the quick-add box open on this list after adding
+  try { boardShowDone = localStorage.getItem('gcalBoardDone') === '1'; } catch(e) {}
 
   // ── Built-in Client ID ─────────────────────────────────────
   // Paste your Google OAuth Client ID here ONCE. A Client ID is not a secret;
@@ -1125,7 +1165,12 @@
 
   async function refreshAll() {
     await loadGoogleTasks();
-    await gcalFetchEvents();
+    if (currentView === 'board') {
+      if (boardShowDone) await loadCompletedTasks();
+      render();
+    } else {
+      await gcalFetchEvents();
+    }
   }
 
   async function completeTask(task) {
@@ -1159,6 +1204,7 @@
     byId('imCancel').classList.toggle('hidden', !showSave);
     byId('imDelete').classList.toggle('hidden', !(st.editing && !st.readonly));
     byId('imComplete').classList.toggle('hidden', !(st.editing && st.kind === 'task'));
+    byId('imComplete').textContent = (st.task && st.task.completed) ? '↺ Reopen' : '✓ Complete';
   }
 
   function updateItemModalUI() {
@@ -1174,8 +1220,8 @@
     byId('imHeading').textContent = st.editing ? (isTask ? 'Task' : 'Event') : ('New ' + (isTask ? 'task' : 'event'));
     DR_FIELDS.forEach(id => { byId(id).disabled = st.readonly; });
     if (!st.readonly) {
-      byId('imCal').disabled = st.editing;    // an existing item cannot move between calendars/lists here
-      byId('imList').disabled = st.editing;
+      byId('imCal').disabled = st.editing;    // an existing event cannot move between calendars here
+      byId('imList').disabled = false;        // a task can be moved to another list
     }
     byId('imReadonly').classList.toggle('hidden', !st.readonly);
     updateDrawerFooter();
@@ -1193,7 +1239,7 @@
     if (!force && itemModalState && itemModalState.dirty && !confirm('Discard your unsaved changes?')) return;
 
     const editing = !!(opts.event || opts.task);
-    const kind = opts.task ? 'task' : 'event';
+    const kind = opts.task ? 'task' : (opts.kind === 'task' ? 'task' : 'event');
     const readonly = !!opts.event && !canEditCalendar(opts.event.calendarId);
     itemModalState = { editing, kind, event: opts.event || null, task: opts.task || null,
                        readonly, dirty: false, filling: true, opts };
@@ -1334,6 +1380,10 @@
     const base = 'https://www.googleapis.com/tasks/v1/lists/';
     if (st.editing) {
       await gcalApi('PATCH', `${base}${encodeURIComponent(st.task.listId)}/tasks/${encodeURIComponent(st.task.id)}`, body);
+      const dest = byId('imList').value;
+      if (dest && dest !== st.task.listId) {
+        await gcalApi('POST', `${base}${encodeURIComponent(st.task.listId)}/tasks/${encodeURIComponent(st.task.id)}/move?destinationTasklist=${encodeURIComponent(dest)}`);
+      }
     } else {
       const listId = byId('imList').value;
       if (!listId) throw new Error('No task list available.');
@@ -1409,7 +1459,7 @@
       const t = itemModalState && itemModalState.task;
       if (!t) return;
       closeItemModal(true);
-      await completeTask(t);
+      await (t.completed ? reopenTask(t) : completeTask(t));
     });
     byId('imOpenLink').addEventListener('click', () => {
       const ev = itemModalState && itemModalState.event;
@@ -1466,13 +1516,33 @@
   document.getElementById('gcalSigninBtn').addEventListener('click', gcalSignIn);
   document.getElementById('gcalSignoutBtn').addEventListener('click', gcalSignOut);
   document.getElementById('gcalRefreshBtn').addEventListener('click', refreshAll);
-  document.getElementById('newBtn').addEventListener('click', () =>
-    openItemModal({ date: fdk(currentView === 'month' ? new Date() : currentDate) }));
+  document.getElementById('newBtn').addEventListener('click', () => {
+    if (currentView === 'board') openItemModal({ kind: 'task' });
+    else openItemModal({ date: fdk(currentView === 'month' ? new Date() : currentDate) });
+  });
   initItemModal();
 
   // ============================================================
   // Google Tasks (all task lists)
   // ============================================================
+  function mapTask(t, l, order) {
+    return {
+      id: t.id,
+      listId: l.id,
+      listTitle: l.title,
+      title: t.title || '(Untitled)',
+      notes: t.notes || '',
+      // Google Tasks only stores a date; read it as a plain calendar date (no timezone shift)
+      due: t.due ? pdk(t.due.slice(0, 10)) : null,
+      status: t.status,
+      completed: t.status === 'completed',
+      completedAt: t.completed || '',
+      parent: t.parent || '',
+      order,            // position inside its list (used by the board)
+      isTask: true,
+    };
+  }
+
   async function loadGoogleTasks() {
     try {
       const listsData = await gcalApi('GET', 'https://www.googleapis.com/tasks/v1/users/@me/lists?maxResults=20');
@@ -1481,18 +1551,7 @@
       await Promise.all(gcalTaskLists.map(async l => {
         const d = await gcalApi('GET',
           `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(l.id)}/tasks?showCompleted=false&maxResults=100`);
-        (d.items || []).forEach(t => all.push({
-          id: t.id,
-          listId: l.id,
-          listTitle: l.title,
-          title: t.title || '(Untitled)',
-          notes: t.notes || '',
-          // Google Tasks only stores a date; read it as a plain calendar date (no timezone shift)
-          due: t.due ? pdk(t.due.slice(0, 10)) : null,
-          status: t.status,
-          completed: t.status === 'completed',
-          isTask: true,
-        }));
+        (d.items || []).forEach((t, i) => all.push(mapTask(t, l, i)));
       }));
       all.sort((a, b) => {
         if (a.due && b.due) return a.due - b.due || a.title.localeCompare(b.title);
@@ -1504,6 +1563,22 @@
     } catch(err) {
       console.warn('Tasks loading failed:', err);
       googleTasks = [];
+    }
+  }
+
+  async function loadCompletedTasks() {
+    try {
+      const all = [];
+      await Promise.all(gcalTaskLists.map(async l => {
+        const d = await gcalApi('GET',
+          `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(l.id)}/tasks?showCompleted=true&showHidden=true&maxResults=100`);
+        (d.items || []).filter(t => t.status === 'completed').forEach(t => all.push(mapTask(t, l, 0)));
+      }));
+      all.sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
+      boardDone = all.slice(0, 50);
+    } catch(err) {
+      console.warn('Completed tasks loading failed:', err);
+      boardDone = [];
     }
   }
 
@@ -1586,10 +1661,17 @@
     updatePeriodLabel();
     byId('newBtn').classList.toggle('hidden', !isAuthorized);
     syncDrawerLayout();
+    ['prevBtn', 'todayBtn', 'nextBtn'].forEach(id => byId(id).classList.toggle('hidden', currentView === 'board'));
     renderedItems = [];
     if (!isAuthorized) {
       document.getElementById('calendarContent').innerHTML =
         '<div class="empty-state">Please click "Sign in with Google" to connect your account</div>';
+      document.getElementById('tasksPanel').classList.add('hidden');
+      return;
+    }
+
+    if (currentView === 'board') {
+      renderBoardView();
       document.getElementById('tasksPanel').classList.add('hidden');
       return;
     }
@@ -1603,6 +1685,10 @@
 
   function updatePeriodLabel() {
     const label = document.getElementById('periodLabel');
+    if (currentView === 'board') {
+      label.textContent = 'Task board';
+      return;
+    }
     if (currentView === 'month') {
       label.textContent = currentDate.toLocaleDateString('en-US', { year: 'numeric', month: 'long' });
     } else if (currentView === 'week') {
@@ -1630,8 +1716,7 @@
     currentView = v;
     syncDrawerLayout();
     document.querySelectorAll('.view-tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
-    if (isAuthorized) gcalFetchEvents();
-    else render();
+    enterView();
   }
 
   // ============================================================
@@ -1856,6 +1941,224 @@
   }
 
   // ============================================================
+  // Kanban board: every Google Tasks list is a column
+  // ============================================================
+  function enterView() {
+    if (isAuthorized && currentView !== 'board') {
+      gcalFetchEvents();
+    } else {
+      render();
+      if (isAuthorized && currentView === 'board' && boardShowDone) loadCompletedTasks().then(render);
+    }
+  }
+
+  function taskApiUrl(t) {
+    return `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(t.listId)}/tasks/${encodeURIComponent(t.id)}`;
+  }
+
+  async function reopenTask(task) {
+    try {
+      await gcalApi('PATCH', taskApiUrl(task), { status: 'needsAction', completed: null });
+      await refreshAll();
+    } catch(e) {
+      alert('Could not reopen the task: ' + e.message);
+    }
+  }
+
+  function dueChip(t) {
+    if (!t.due) return '';
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const diff = Math.round((t.due - today) / 86400000);
+    let cls = '';
+    if (!t.completed && diff < 0) cls = ' overdue';
+    else if (!t.completed && diff === 0) cls = ' today';
+    const label = t.due.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return `<span class="bc-due${cls}">🗓 ${esc(label)}</span>`;
+  }
+
+  function boardCardHtml(t) {
+    boardCards.push(t);
+    const i = boardCards.length - 1;
+    const notes = t.notes ? `<div class="bc-notes">${esc(t.notes)}</div>` : '';
+    return `<div class="board-card${t.completed ? ' done' : ''}${t.parent ? ' sub' : ''}" draggable="true" data-bidx="${i}">
+      <div class="bc-check${t.completed ? ' on' : ''}" data-bcheck="${i}" title="${t.completed ? 'Mark as not done' : 'Mark as done'}"></div>
+      <div class="bc-main"><div class="bc-title">${esc(t.title)}</div>${notes}${dueChip(t)}</div>
+    </div>`;
+  }
+
+  function clearBoardIndicators(root) {
+    root.querySelectorAll('.drop-before, .drop-end').forEach(el => el.classList.remove('drop-before', 'drop-end'));
+  }
+
+  // where would a card dropped at height y land inside this column?
+  function boardInsertPoint(zone, y) {
+    const cards = [...zone.querySelectorAll('.board-card:not(.dragging)')];
+    let next = null;
+    for (const c of cards) {
+      const r = c.getBoundingClientRect();
+      if (y < r.top + r.height / 2) { next = c; break; }
+    }
+    const idx = next ? cards.indexOf(next) : cards.length;
+    return { next, prev: idx > 0 ? cards[idx - 1] : null };
+  }
+
+  async function boardDrop(task, colId, prevTask) {
+    try {
+      if (colId === '__done__') {
+        if (task.completed) return;
+        await gcalApi('PATCH', taskApiUrl(task), { status: 'completed' });
+      } else {
+        if (task.completed) await gcalApi('PATCH', taskApiUrl(task), { status: 'needsAction', completed: null });
+        const qs = new URLSearchParams();
+        if (colId !== task.listId) qs.set('destinationTasklist', colId);
+        if (prevTask && prevTask.id !== task.id) qs.set('previous', prevTask.id);
+        const q = qs.toString();
+        await gcalApi('POST', taskApiUrl(task) + '/move' + (q ? '?' + q : ''));
+      }
+    } catch(e) {
+      alert('Could not move the task: ' + e.message);
+    }
+    await refreshAll();
+  }
+
+  function renderBoardView() {
+    const root = document.getElementById('calendarContent');
+    boardCards = [];
+    if (!gcalTaskLists.length) {
+      root.innerHTML = '<div class="empty-state">No task lists found in your Google Tasks.</div>';
+      return;
+    }
+
+    let html = `<div class="board-toolbar">
+      <label><input type="checkbox" id="boardShowDone" ${boardShowDone ? 'checked' : ''}> Show completed</label>
+      <span class="board-hint">Drag cards between columns · click a card to edit · on touch screens, open a card and change its list</span>
+    </div><div class="board">`;
+
+    gcalTaskLists.forEach(l => {
+      const items = googleTasks.filter(t => t.listId === l.id).sort((a, b) => a.order - b.order);
+      html += `<div class="board-col"><div class="board-col-head"><span>${esc(l.title)}</span><span class="board-col-count">${items.length}</span></div>`;
+      html += `<div class="board-cards" data-col="${escAttr(l.id)}">`;
+      items.forEach(t => { html += boardCardHtml(t); });
+      if (!items.length) html += '<div class="board-empty">No open tasks</div>';
+      html += `</div><button class="board-add" data-add="${escAttr(l.id)}">＋ Add task</button></div>`;
+    });
+
+    if (boardShowDone) {
+      html += `<div class="board-col done"><div class="board-col-head"><span>✓ Done</span><span class="board-col-count">${boardDone.length}</span></div>`;
+      html += '<div class="board-cards" data-col="__done__">';
+      boardDone.forEach(t => { html += boardCardHtml(t); });
+      if (!boardDone.length) html += '<div class="board-empty">Nothing completed yet</div>';
+      html += '</div></div>';
+    }
+    html += '</div>';
+    root.innerHTML = html;
+
+    // show / hide the Done column
+    document.getElementById('boardShowDone').addEventListener('change', async e => {
+      boardShowDone = e.target.checked;
+      try { localStorage.setItem('gcalBoardDone', boardShowDone ? '1' : '0'); } catch(err) {}
+      if (boardShowDone) await loadCompletedTasks();
+      renderBoardView();
+    });
+
+    // cards: click to edit, drag to move
+    root.querySelectorAll('.board-card').forEach(card => {
+      const t = boardCards[+card.dataset.bidx];
+      card.addEventListener('click', e => {
+        if (e.target.closest('[data-bcheck]')) return;
+        openItemModal({ task: t });
+      });
+      card.addEventListener('dragstart', e => {
+        boardDrag = t;
+        card.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', t.id); } catch(err) {}
+        }
+      });
+      card.addEventListener('dragend', () => {
+        boardDrag = null;
+        card.classList.remove('dragging');
+        clearBoardIndicators(root);
+      });
+    });
+
+    // round check button: done / not done
+    root.querySelectorAll('[data-bcheck]').forEach(el => {
+      el.addEventListener('click', e => {
+        e.stopPropagation();
+        const t = boardCards[+el.dataset.bcheck];
+        if (t.completed) reopenTask(t); else completeTask(t);
+      });
+    });
+
+    // columns: drop targets
+    root.querySelectorAll('.board-cards').forEach(zone => {
+      zone.addEventListener('dragover', e => {
+        if (!boardDrag) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        clearBoardIndicators(root);
+        if (zone.dataset.col === '__done__') { zone.classList.add('drop-end'); return; }
+        const { next } = boardInsertPoint(zone, e.clientY);
+        if (next) next.classList.add('drop-before'); else zone.classList.add('drop-end');
+      });
+      zone.addEventListener('dragleave', e => {
+        if (!e.relatedTarget || !zone.contains(e.relatedTarget)) clearBoardIndicators(root);
+      });
+      zone.addEventListener('drop', e => {
+        if (!boardDrag) return;
+        e.preventDefault();
+        const t = boardDrag;
+        const { prev } = boardInsertPoint(zone, e.clientY);
+        boardDrag = null;
+        clearBoardIndicators(root);
+        boardDrop(t, zone.dataset.col, prev ? boardCards[+prev.dataset.bidx] : null);
+      });
+    });
+
+    // quick add at the bottom of a column
+    root.querySelectorAll('[data-add]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const listId = btn.dataset.add;
+        const inp = document.createElement('input');
+        inp.className = 'board-add-input';
+        inp.placeholder = 'Task title, then Enter';
+        btn.replaceWith(inp);
+        inp.focus();
+        let busy = false, gone = false;
+        inp.addEventListener('keydown', async e => {
+          if (e.key === 'Escape') { gone = true; renderBoardView(); return; }
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const title = inp.value.trim();
+          if (!title || busy) return;
+          busy = true;
+          try {
+            await gcalApi('POST', `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`, { title });
+            boardKeepAdd = listId;     // keep the box open for the next task
+            gone = true;
+            await refreshAll();
+          } catch(err) {
+            alert('Could not add the task: ' + err.message);
+            busy = false;
+          }
+        });
+        inp.addEventListener('blur', () => {
+          if (!gone && !busy && !inp.value.trim()) { gone = true; renderBoardView(); }
+        });
+      });
+    });
+
+    if (boardKeepAdd) {
+      const id = boardKeepAdd;
+      boardKeepAdd = null;
+      const b = [...root.querySelectorAll('[data-add]')].find(x => x.dataset.add === id);
+      if (b) b.click();
+    }
+  }
+
+  // ============================================================
   // View switching and navigation
   // ============================================================
   document.querySelectorAll('.view-tabs button').forEach(btn => {
@@ -1864,8 +2167,7 @@
       btn.classList.add('active');
       currentView = btn.dataset.view;
       syncDrawerLayout();
-      if (isAuthorized) gcalFetchEvents();
-      else render();
+      enterView();
     });
   });
 
