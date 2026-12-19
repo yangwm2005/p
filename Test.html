@@ -525,7 +525,9 @@
     .time-event { right: auto; box-shadow: 0 0 0 1px #fff; }
     .time-event:hover { z-index: 6; }
     .time-event.tall { white-space: normal; }
-    .time-event .te-time { font-weight: 700; margin-right: 2px; }
+    .time-event .te-title { font-weight: 700; }
+    .time-event .te-time { font-weight: 500; opacity: 0.85; margin-left: 4px; white-space: nowrap; }
+    .month-event .me-time { opacity: 0.85; margin-left: 4px; }
 
     /* ── Day split view: calendar on the left half, details on the right half ── */
     .nav .split-btn { font-weight: 600; }
@@ -1242,6 +1244,9 @@
     if (dateKey < fdk(range.start) || dateKey > fdk(range.end)) currentDate = pdk(dateKey);
   }
 
+  function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch(e) { return ''; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch(e) {} }
+
   function addDaysKey(key, n) { const d = pdk(key); d.setDate(d.getDate() + n); return fdk(d); }
 
   async function gcalApi(method, url, body, retried) {
@@ -1354,9 +1359,14 @@
     const cals = gcalCalendars.filter(c => c.role === 'owner' || c.role === 'writer' ||
                                            (opts.event && c.id === opts.event.calendarId));
     byId('imCal').innerHTML = cals.map(c => `<option value="${escAttr(c.id)}">${esc(c.summary)}</option>`).join('');
-    const primary = cals.find(c => c.primary) || cals[0];
+    // new events start on the calendar the user picked last time (the primary calendar only the very first time)
+    const lastCal = lsGet('gcalLastCal');
+    const primary = cals.find(c => c.id === lastCal && (c.role === 'owner' || c.role === 'writer'))
+                 || cals.find(c => c.primary) || cals[0];
     if (primary) byId('imCal').value = primary.id;
     byId('imList').innerHTML = gcalTaskLists.map(l => `<option value="${escAttr(l.id)}">${esc(l.title)}</option>`).join('');
+    const lastList = lsGet('gcalLastTaskList');
+    if (lastList && gcalTaskLists.some(l => l.id === lastList)) byId('imList').value = lastList;
 
     // Defaults for a new item
     const baseDate = opts.date || fdk(new Date());
@@ -1555,6 +1565,13 @@
     });
     byId('imDesc').addEventListener('input', autosizeDesc);
     byId('imAllDay').addEventListener('change', updateItemModalUI);
+    // remember what the user picks while creating something new (editing an existing item does not change it)
+    byId('imCal').addEventListener('change', () => {
+      if (itemModalState && !itemModalState.editing && byId('imCal').value) lsSet('gcalLastCal', byId('imCal').value);
+    });
+    byId('imList').addEventListener('change', () => {
+      if (itemModalState && !itemModalState.editing && byId('imList').value) lsSet('gcalLastTaskList', byId('imList').value);
+    });
     byId('imStartDate').addEventListener('change', () => {
       const s = byId('imStartDate').value, e = byId('imEndDate').value;
       if (s && (!e || e < s)) byId('imEndDate').value = s;
@@ -1869,8 +1886,8 @@
         const idx = regItem(ev);
         const isTask = ev.kind === 'task';
         const style = isTask ? '' : `style="background:${ev.color};color:white;"`;
-        const timeTag = (!isTask && !ev.allDay) ? fmtTime(ev.start) + ' ' : '';
-        html += `<div class="month-event ${isTask ? 'task' : 'gcal'}" ${style} data-item="${idx}" title="${escAttr(ev.title)}">${isTask ? '☑ ' : ''}${timeTag}${esc(ev.title)}</div>`;
+        const timeTag = (!isTask && !ev.allDay) ? `<span class="me-time">${fmtTime(ev.start)}</span>` : '';
+        html += `<div class="month-event ${isTask ? 'task' : 'gcal'}" ${style} data-item="${idx}" title="${escAttr(ev.title)}">${isTask ? '☑ ' : ''}${esc(ev.title)}${timeTag ? ' ' + timeTag : ''}</div>`;
       });
       if (events.length > 3) {
         html += `<div class="month-event month-more" data-goto="${fdk(date)}">+${events.length - 3} more</div>`;
@@ -1978,7 +1995,7 @@
         const w = 100 / t.n;
         const left = t.col * w;
         const range = fmtTime(ev.start) + (isSameDay(ev.start, ev.end) ? '–' + fmtTime(ev.end) : '');
-        html += `<div class="time-event${height >= 40 ? ' tall' : ''}" style="top:${top}px;height:${height}px;left:calc(${left}% + 2px);width:calc(${w}% - 4px);background:${ev.color || '#2563eb'};" data-item="${idx}" title="${escAttr(range + '  ' + ev.title)}"><span class="te-time">${range}</span> ${esc(ev.title)}</div>`;
+        html += `<div class="time-event${height >= 40 ? ' tall' : ''}" style="top:${top}px;height:${height}px;left:calc(${left}% + 2px);width:calc(${w}% - 4px);background:${ev.color || '#2563eb'};" data-item="${idx}" title="${escAttr(ev.title + '  ' + range)}"><span class="te-title">${esc(ev.title)}</span> <span class="te-time">${range}</span></div>`;
       });
 
       html += '</div>';
