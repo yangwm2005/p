@@ -589,6 +589,11 @@
     body.dragging, body.dragging * { user-select: none !important; -webkit-user-select: none !important; cursor: grabbing !important; }
     .drag-select { position: absolute; left: 2px; right: 2px; z-index: 5; pointer-events: none; background: rgba(102,126,234,0.30); border: 2px solid #667eea; border-radius: 6px; padding: 2px 6px; font-size: 0.72rem; font-weight: 700; color: #3730a3; overflow: hidden; }
     .month-day.range-sel, .allday-cell.range-sel { background: #e0e7ff !important; box-shadow: inset 0 0 0 2px #667eea; }
+
+    /* ── Selection + paste ── */
+    .time-event.sel, .allday-chip.sel, .month-event.sel { outline: 2px solid #111827; outline-offset: 1px; box-shadow: 0 0 0 4px rgba(102,126,234,0.45); z-index: 6; position: relative; }
+    .time-event.sel { position: absolute; }
+    body.paste-ready .day-column, body.paste-ready .allday-cell, body.paste-ready .month-day, body.paste-ready [data-item] { cursor: copy !important; }
   </style>
 </head>
 <body>
@@ -748,6 +753,7 @@
     <div class="im-error" id="imError"></div>
   </div>
   <div class="drawer-foot">
+    <button class="gcal-popup-btn hidden" id="imCopy" title="Copy, then use Command-click (Ctrl-click) on the calendar to paste">⧉ Copy</button>
     <button class="btn-delete hidden" id="imDelete">Delete</button>
     <button class="gcal-popup-btn done hidden" id="imComplete">✓ Complete</button>
     <span style="flex:1"></span>
@@ -1166,7 +1172,7 @@
             + new URLSearchParams({
                 timeMin: tMin.toISOString(), timeMax: tMax.toISOString(),
                 singleEvents: true, orderBy: 'startTime',
-                maxResults: 500, fields: 'items(id,summary,description,start,end,htmlLink)'
+                maxResults: 500, fields: 'items(id,summary,description,location,start,end,htmlLink)'
             });
         const r = await fetch(url, { headers: { Authorization: 'Bearer ' + gcalAccessToken } });
         if (!r.ok) { failed++; console.warn('GCal events failed for', cal.summary, r.status); return; }
@@ -1189,7 +1195,7 @@
               if (!local[dk]) local[dk] = [];
               local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
                 start:fdk(s), end:fdk(e), color:cal.color, calendarId:cal.id,
-                allDay:true, htmlLink:ev.htmlLink||'', description:ev.description||'' });
+                allDay:true, htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
               cur.setDate(cur.getDate() + 1);
             }
           } else {
@@ -1198,7 +1204,7 @@
             if (!local[dk]) local[dk] = [];
             local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
               startDt, endDt, color:cal.color, calendarId:cal.id, allDay:false,
-              hour, startStr, endStr, htmlLink:ev.htmlLink||'', description:ev.description||'' });
+              hour, startStr, endStr, htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
           }
         });
       }));
@@ -1242,6 +1248,186 @@
     if (!dateKey || currentView === 'board') return;
     const range = getDateRangeForView(currentView, currentDate);
     if (dateKey < fdk(range.start) || dateKey > fdk(range.end)) currentDate = pdk(dateKey);
+  }
+
+  // ============================================================
+  // Select, copy and paste events / tasks
+  //   click = select (and open) · Shift+click = add/remove from the selection
+  //   Command+C (Ctrl+C) = copy · Command+click (Ctrl+click) on the calendar = paste there
+  // ============================================================
+  const MOD = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl';
+  const selected = new Map();   // key -> snapshot of the selected item
+  let clipboard = [];           // snapshots that were copied
+  let pasting = false;
+
+  function itemKey(kind, raw) {
+    return kind === 'task' ? `t:${raw.listId}:${raw.id}` : `e:${raw.calendarId}:${raw.id}`;
+  }
+  function snapshotOf(kind, raw) {
+    const key = itemKey(kind, raw);
+    if (kind === 'task') return { kind, key, title: raw.title, notes: raw.notes || '', date: raw.due ? fdk(raw.due) : null };
+    const base = { kind: 'event', key, title: raw.title, description: raw.description || '', location: raw.location || '' };
+    if (raw.allDay) return { ...base, allDay: true, sDate: raw.start, eDate: raw.end };       // eDate is inclusive
+    return { ...base, allDay: false, start: new Date(raw.startDt), end: new Date(raw.endDt) };
+  }
+
+  // outline the selected items on screen and keep their snapshots fresh (e.g. after an edit)
+  function applySelection() {
+    renderedItems.forEach(it => {
+      const k = itemKey(it.kind, it.raw);
+      if (selected.has(k)) selected.set(k, snapshotOf(it.kind, it.raw));
+    });
+    document.querySelectorAll('[data-item]').forEach(el => {
+      const it = renderedItems[+el.dataset.item];
+      el.classList.toggle('sel', !!it && selected.has(itemKey(it.kind, it.raw)));
+    });
+  }
+  function selectOnly(kind, raw) {
+    selected.clear();
+    selected.set(itemKey(kind, raw), snapshotOf(kind, raw));
+    applySelection();
+  }
+  function toggleSelect(kind, raw) {
+    const k = itemKey(kind, raw);
+    if (selected.has(k)) selected.delete(k); else selected.set(k, snapshotOf(kind, raw));
+    applySelection();
+  }
+  function clearSelection() { selected.clear(); applySelection(); }
+
+  function copySelection() {
+    if (!selected.size) return 0;
+    clipboard = [...selected.values()].map(x => ({ ...x }));
+    document.body.classList.toggle('paste-ready', pasteModifierDown);
+    showToast(`Copied ${clipboard.length} item${clipboard.length > 1 ? 's' : ''} — ${MOD}+click on the calendar to paste`);
+    return clipboard.length;
+  }
+
+  function defaultCalendarId() {
+    const writable = gcalCalendars.filter(c => c.role === 'owner' || c.role === 'writer');
+    const last = lsGet('gcalLastCal');
+    return (writable.find(c => c.id === last) || writable.find(c => c.primary) || writable[0] || {}).id || '';
+  }
+  function defaultTaskListId() {
+    const last = lsGet('gcalLastTaskList');
+    return (gcalTaskLists.find(l => l.id === last) || gcalTaskLists[0] || {}).id || '';
+  }
+
+  // Paste the copied items so that they start where the user clicked.
+  //   minute === null: only the day is known (month view / all-day row) → the time of day stays as copied.
+  //   minute !== null: clicked on the hour grid → the earliest copied event starts at that time and the others keep their spacing.
+  // Durations (and the number of days an all-day event spans) never change. The calendar is the last one used.
+  async function pasteAt(dateKey, minute) {
+    if (!isAuthorized) return;
+    if (!clipboard.length) { showToast(`Nothing copied yet — click an event, then press ${MOD}+C`); return; }
+    if (pasting) return;
+    const items = clipboard;
+    const timed = items.filter(i => i.kind === 'event' && !i.allDay);
+
+    let anchorDate, anchorMs = null;
+    if (timed.length) {
+      const a = timed.reduce((m, i) => (i.start < m.start ? i : m));
+      anchorMs = a.start.getTime();
+      anchorDate = fdk(a.start);
+    } else {
+      anchorDate = items.map(i => (i.kind === 'task' ? i.date : i.sDate)).filter(Boolean).sort()[0] || dateKey;
+    }
+    const dayShift = Math.round((pdk(dateKey) - pdk(anchorDate)) / 86400000);
+    let targetMs = null;
+    if (minute !== null && anchorMs !== null) { const d = pdk(dateKey); d.setMinutes(minute); targetMs = d.getTime(); }
+
+    const hasEvents = items.some(i => i.kind === 'event');
+    const hasTasks  = items.some(i => i.kind === 'task');
+    const calId = hasEvents ? defaultCalendarId() : '';
+    const listId = hasTasks ? defaultTaskListId() : '';
+    if (hasEvents && !calId) { alert('No calendar that you can edit was found.'); return; }
+    if (hasTasks && !listId) { alert('No task list was found.'); return; }
+
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const calBase = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events`;
+    const taskBase = `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`;
+    const jobs = [];
+    let firstDate = null;
+    const noteDate = k => { if (!firstDate || k < firstDate) firstDate = k; };
+
+    items.forEach(it => {
+      if (it.kind === 'task') {
+        const d = it.date ? addDaysKey(it.date, dayShift) : dateKey;
+        noteDate(d);
+        jobs.push(() => gcalApi('POST', taskBase, { title: it.title, notes: it.notes, due: `${d}T00:00:00.000Z` }));
+      } else if (it.allDay) {
+        const sd = addDaysKey(it.sDate, dayShift), ed = addDaysKey(it.eDate, dayShift);
+        noteDate(sd);
+        jobs.push(() => gcalApi('POST', calBase, { summary: it.title, description: it.description, location: it.location,
+          start: { date: sd }, end: { date: addDaysKey(ed, 1) } }));
+      } else {
+        let ns;
+        if (targetMs !== null) ns = new Date(it.start.getTime() + (targetMs - anchorMs));
+        else { ns = new Date(it.start); ns.setDate(ns.getDate() + dayShift); }
+        const ne = new Date(ns.getTime() + (it.end.getTime() - it.start.getTime()));   // same length as the original
+        noteDate(fdk(ns));
+        jobs.push(() => gcalApi('POST', calBase, { summary: it.title, description: it.description, location: it.location,
+          start: { dateTime: ns.toISOString(), timeZone: tz }, end: { dateTime: ne.toISOString(), timeZone: tz } }));
+      }
+    });
+
+    pasting = true;
+    try {
+      await Promise.all(jobs.map(j => j()));
+      revealDate(firstDate);
+      showToast(`✓ Pasted ${jobs.length} item${jobs.length > 1 ? 's' : ''}`);
+      await refreshAll();
+    } catch(e) {
+      alert('Could not paste: ' + (e.message || e));
+      await refreshAll();
+    } finally {
+      pasting = false;
+    }
+  }
+
+  // where on the calendar is this mouse event? (used for Command+click on top of an existing event too)
+  function pasteTargetAt(e, el) {
+    const col = el.closest('.day-column');
+    if (col) {
+      const y = e.clientY - col.getBoundingClientRect().top;
+      const slot = Math.max(0, Math.min(95, Math.floor((y / 50) * 4)));
+      return { date: col.dataset.date, minute: slot * 15 };
+    }
+    const cell = el.closest('.allday-cell, .month-day');
+    return cell ? { date: cell.dataset.date, minute: null } : null;
+  }
+  const isPasteClick = e => e.metaKey || e.ctrlKey;
+
+  let pasteModifierDown = false;
+  function initCopyPaste() {
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Meta' || e.key === 'Control') {
+        pasteModifierDown = true;
+        document.body.classList.toggle('paste-ready', clipboard.length > 0);
+        return;
+      }
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'c') return;
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;   // normal text copy
+      // normal text copy wins only when text OUTSIDE the calendar grid is selected (e.g. the description in the panel)
+      const sel = window.getSelection && window.getSelection();
+      if (sel && String(sel).length && !(sel.anchorNode && byId('calendarContent').contains(sel.anchorNode))) return;
+      if (!selected.size) return;
+      e.preventDefault();
+      copySelection();
+    });
+    document.addEventListener('keyup', e => {
+      if (e.key === 'Meta' || e.key === 'Control') { pasteModifierDown = false; document.body.classList.remove('paste-ready'); }
+    });
+    window.addEventListener('blur', () => { pasteModifierDown = false; document.body.classList.remove('paste-ready'); });
+    byId('imCopy').addEventListener('click', () => {
+      const st = itemModalState;
+      if (!st || !st.editing) return;
+      const kind = st.kind, raw = kind === 'task' ? st.task : st.event;
+      selected.clear();
+      selected.set(itemKey(kind, raw), snapshotOf(kind, raw));
+      applySelection();
+      copySelection();
+    });
   }
 
   function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch(e) { return ''; } }
@@ -1314,6 +1500,7 @@
     byId('imCancel').classList.toggle('hidden', !showSave);
     byId('imDelete').classList.toggle('hidden', !(st.editing && !st.readonly));
     byId('imComplete').classList.toggle('hidden', !(st.editing && st.kind === 'task'));
+    byId('imCopy').classList.toggle('hidden', !st.editing);
     byId('imComplete').textContent = (st.task && st.task.completed) ? '↺ Reopen' : '✓ Complete';
   }
 
@@ -1589,6 +1776,7 @@
     });
     byId('imSave').addEventListener('click', saveItemModal);
     byId('imDelete').addEventListener('click', deleteItemFromModal);
+    initCopyPaste();
     byId('imComplete').addEventListener('click', async () => {
       const t = itemModalState && itemModalState.task;
       if (!t) return;
@@ -1611,7 +1799,7 @@
       }
     });
     document.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && itemModalState) closeItemModal();
+      if (e.key === 'Escape') { if (itemModalState) closeItemModal(); else if (selected.size) clearSelection(); }
     });
     byId('splitBtn').addEventListener('click', () => {
       splitDay = !splitDay;
@@ -1814,6 +2002,7 @@
     else renderDayView();
 
     renderTasksPanel();
+    applySelection();
     if (pendingSlide) {
       const dir = pendingSlide; pendingSlide = 0;
       const root = document.getElementById('calendarContent');
@@ -1842,10 +2031,19 @@
   // ============================================================
   function attachItemHandlers(root) {
     root.querySelectorAll('[data-item]').forEach(el => {
+      el.addEventListener('mousedown', e => { if (e.shiftKey || e.metaKey || e.ctrlKey) e.preventDefault(); });   // no text selection while multi-selecting
       el.addEventListener('click', e => {
         e.stopPropagation();
         const item = renderedItems[+el.dataset.item];
-        if (item) openItemModal(item.kind === 'task' ? { task: item.raw } : { event: item.raw });
+        if (!item) return;
+        if (isPasteClick(e)) {                                   // Command/Ctrl+click: paste at this spot
+          const t = pasteTargetAt(e, el);
+          if (t) pasteAt(t.date, t.minute);
+          return;
+        }
+        if (e.shiftKey) { toggleSelect(item.kind, item.raw); return; }   // Shift+click: add to / remove from the selection
+        selectOnly(item.kind, item.raw);
+        openItemModal(item.kind === 'task' ? { task: item.raw } : { event: item.raw });
       });
     });
   }
@@ -1914,7 +2112,11 @@
     });
     // click an empty spot in a day to add something on that date
     root.querySelectorAll('.month-day').forEach(cell => {
-      cell.addEventListener('click', () => { if (!justDragged) openItemModal({ date: cell.dataset.date }); });
+      cell.addEventListener('click', e => {
+        if (justDragged) return;
+        if (isPasteClick(e)) { pasteAt(cell.dataset.date, null); return; }
+        openItemModal({ date: cell.dataset.date });
+      });
     });
     attachRangeSelect(root, '.month-day');       // press, drag across days, release: multi-day all-day event
   }
@@ -2017,6 +2219,7 @@
       attachTimeDrag(col);
       col.addEventListener('click', e => {
         if (justDragged || e.target.closest('[data-item]')) return;
+        if (isPasteClick(e)) { const t = pasteTargetAt(e, col); pasteAt(t.date, t.minute); return; }
         const y = e.clientY - col.getBoundingClientRect().top;
         const hour = Math.max(0, Math.min(23, Math.floor(y / 50)));
         openItemModal({ date: col.dataset.date, hour });
@@ -2026,6 +2229,7 @@
     root.querySelectorAll('.allday-cell').forEach(cell => {
       cell.addEventListener('click', e => {
         if (justDragged || e.target.closest('[data-item]')) return;
+        if (isPasteClick(e)) { pasteAt(cell.dataset.date, null); return; }
         openItemModal({ date: cell.dataset.date, allDay: true });
       });
     });
@@ -2039,7 +2243,7 @@
 
   function attachTimeDrag(col) {
     col.addEventListener('mousedown', e => {
-      if (e.button !== 0 || e.target.closest('[data-item]')) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.target.closest('[data-item]')) return;
       const slotAt = y => Math.max(0, Math.min(95, Math.floor(((y - col.getBoundingClientRect().top) / 50) * 4)));   // 96 slots of 15 min
       const startY = e.clientY;
       const s0 = slotAt(startY);
@@ -2081,7 +2285,7 @@
   function attachRangeSelect(root, selector) {
     const cells = [...root.querySelectorAll(selector)];
     cells.forEach(cell => cell.addEventListener('mousedown', e => {
-      if (e.button !== 0 || e.target.closest('[data-item], [data-goto]')) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.target.closest('[data-item], [data-goto]')) return;
       const startKey = cell.dataset.date;
       let endKey = startKey;
       const paint = () => {
