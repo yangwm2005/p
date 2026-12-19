@@ -621,6 +621,15 @@
     .board-col.due-next .board-card { border-left-color: #16a34a; }
     .bc-list { display: inline-block; margin-top: 4px; margin-right: 6px; font-size: 11px; color: #6b7280; background: #f3f4f6; border-radius: 8px; padding: 0 7px; }
     .board-sep { flex: 0 0 2px; background: #d1d5db; border-radius: 2px; align-self: stretch; margin: 4px 2px; }
+
+    /* ── Selection bar ── */
+    #selBar { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 2500; background: #111827; color: #fff; border-radius: 12px; padding: 8px 10px 8px 16px; display: none; align-items: center; gap: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.35); font-size: 13px; }
+    #selBar.show { display: flex; }
+    #selBar button { border: none; border-radius: 8px; padding: 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer; background: #374151; color: #fff; }
+    #selBar button:hover { background: #4b5563; }
+    #selBar button.danger { background: #dc2626; } #selBar button.danger:hover { background: #b91c1c; }
+    #selBar .sb-hint { color: #9ca3af; font-size: 12px; margin-right: 4px; }
+    @media (max-width: 700px) { #selBar .sb-hint { display: none; } }
   </style>
 </head>
 <body>
@@ -1294,8 +1303,8 @@
   }
   function snapshotOf(kind, raw) {
     const key = itemKey(kind, raw);
-    if (kind === 'task') return { kind, key, title: raw.title, notes: raw.notes || '', date: raw.due ? fdk(raw.due) : null };
-    const base = { kind: 'event', key, title: raw.title, description: raw.description || '', location: raw.location || '' };
+    if (kind === 'task') return { kind, key, id: raw.id, listId: raw.listId, title: raw.title, notes: raw.notes || '', date: raw.due ? fdk(raw.due) : null };
+    const base = { kind: 'event', key, id: raw.id, calId: raw.calendarId, title: raw.title, description: raw.description || '', location: raw.location || '' };
     if (raw.allDay) return { ...base, allDay: true, sDate: raw.start, eDate: raw.end };       // eDate is inclusive
     return { ...base, allDay: false, start: new Date(raw.startDt), end: new Date(raw.endDt) };
   }
@@ -1309,6 +1318,55 @@
     document.querySelectorAll('[data-item]').forEach(el => {
       const it = renderedItems[+el.dataset.item];
       el.classList.toggle('sel', !!it && selected.has(itemKey(it.kind, it.raw)));
+    });
+    updateSelBar();
+  }
+
+  // ── Selection bar: copy / delete / clear for whatever is selected ──
+  function snapUrl(sn) {
+    return sn.kind === 'task'
+      ? `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(sn.listId)}/tasks/${encodeURIComponent(sn.id)}`
+      : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(sn.calId)}/events/${encodeURIComponent(sn.id)}`;
+  }
+  const snapEditable = sn => sn.kind === 'task' || canEditCalendar(sn.calId);
+  function updateSelBar() {
+    const bar = byId('selBar');
+    if (!bar) return;
+    bar.classList.toggle('show', selected.size > 1 || (selected.size === 1 && !(itemModalState)));
+    byId('sbCount').textContent = selected.size + ' selected';
+  }
+  async function deleteSelection() {
+    const all = [...selected.values()];
+    const list = all.filter(snapEditable);
+    if (!list.length) { showToast(all.length ? 'These items are read-only and cannot be deleted' : 'Nothing selected'); return; }
+    const skipped = all.length - list.length;
+    const msg = `Delete ${list.length} item${list.length > 1 ? 's' : ''}?` + (skipped ? `\n(${skipped} read-only item${skipped > 1 ? 's' : ''} will be kept.)` : '') + '\nThis cannot be undone.';
+    if (!confirm(msg)) return;
+    let failed = 0;
+    for (const sn of list) {
+      try { await gcalApi('DELETE', snapUrl(sn)); } catch (err) { failed++; }
+    }
+    const st = itemModalState;
+    if (st && st.editing && list.some(sn => (st.event && sn.id === st.event.id) || (st.task && sn.id === st.task.id))) closeItemModal(true);
+    clearSelection();
+    showToast(failed ? `Deleted ${list.length - failed}, ${failed} failed` : `Deleted ${list.length} item${list.length > 1 ? 's' : ''}`);
+    await refreshAll();
+  }
+  function initSelBar() {
+    const bar = document.createElement('div');
+    bar.id = 'selBar';
+    bar.innerHTML = `<span id="sbCount"></span><span class="sb-hint">Shift+click adds more</span><button id="sbCopy">Copy</button><button id="sbDel" class="danger">Delete</button><button id="sbClear">✕</button>`;
+    document.body.appendChild(bar);
+    byId('sbCopy').addEventListener('click', () => copySelection());
+    byId('sbDel').addEventListener('click', deleteSelection);
+    byId('sbClear').addEventListener('click', clearSelection);
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+      if (!selected.size) return;
+      e.preventDefault();
+      deleteSelection();
     });
   }
   function selectOnly(kind, raw) {
@@ -1551,6 +1609,7 @@
     }
     byId('imReadonly').classList.toggle('hidden', !st.readonly);
     updateDrawerFooter();
+    updateSelBar();
   }
 
   function markDirty() {
@@ -1680,6 +1739,7 @@
     drawer.setAttribute('aria-hidden', 'true');
     itemModalState = null;
     syncDrawerLayout();
+    updateSelBar();
   }
 
   async function saveEventFromModal(st, title) {
@@ -1811,6 +1871,7 @@
     byId('imSave').addEventListener('click', saveItemModal);
     byId('imDelete').addEventListener('click', deleteItemFromModal);
     initCopyPaste();
+    initSelBar();
     byId('imComplete').addEventListener('click', async () => {
       const t = itemModalState && itemModalState.task;
       if (!t) return;
@@ -2079,6 +2140,35 @@
     try { await refreshAll(); } finally { if (ghost) ghost.remove(); }
   }
 
+  async function applyMoves(list, ghost) {
+    let failed = 0;
+    for (const m of list) {
+      try { await gcalApi('PATCH', m.url, m.patch); } catch (err) { failed++; }
+    }
+    const st = itemModalState;
+    if (st && st.editing && !st.dirty && list.some(m => (st.event && m.id === st.event.id) || (st.task && m.id === st.task.id))) closeItemModal(true);
+    clearSelection();
+    showToast(failed ? `Moved ${list.length - failed}, ${failed} failed` : `Moved ${list.length} item${list.length > 1 ? 's' : ''}`);
+    try { await refreshAll(); } finally { if (ghost) ghost.remove(); }
+  }
+  // the same day / minute shift for every selected item
+  function groupMoves(dayDiff, minDiff, tz) {
+    const out = [];
+    selected.forEach(sn => {
+      if (!snapEditable(sn)) return;
+      if (sn.kind === 'task') {
+        if (sn.date && dayDiff) out.push({ id: sn.id, url: snapUrl(sn), patch: { due: `${addDaysKey(sn.date, dayDiff)}T00:00:00.000Z` } });
+      } else if (sn.allDay) {
+        if (dayDiff) out.push({ id: sn.id, url: snapUrl(sn), patch: { start: { date: addDaysKey(sn.sDate, dayDiff) }, end: { date: addDaysKey(sn.eDate, dayDiff + 1) } } });
+      } else if (dayDiff || minDiff) {
+        const ns = new Date(sn.start); ns.setDate(ns.getDate() + dayDiff); ns.setMinutes(ns.getMinutes() + minDiff);
+        const ne = new Date(ns.getTime() + (sn.end - sn.start));
+        out.push({ id: sn.id, url: snapUrl(sn), patch: { start: { dateTime: ns.toISOString(), timeZone: tz }, end: { dateTime: ne.toISOString(), timeZone: tz } } });
+      }
+    });
+    return out;
+  }
+
   function startMove(el, item, down) {
     const raw = item.raw;
     const timeMode = el.classList.contains('time-event');
@@ -2103,7 +2193,7 @@
         minute = Math.max(0, Math.min(1440 - Math.min(dur, 1440), Math.round(y / 12.5) * 15));
         ghost.style.top = (minute / 60 * 50) + 'px';
         ghost.style.height = (dur / 60 * 50) + 'px';
-        ghost.textContent = raw.title + '  ' + fmtMin(minute) + '–' + fmtMin((minute + dur) % 1440);
+        ghost.textContent = raw.title + '  ' + fmtMin(minute) + '–' + fmtMin((minute + dur) % 1440) + (selected.size > 1 && selected.has(itemKey(item.kind, raw)) ? `  (+${selected.size - 1} more)` : '');
       } else {
         ghost.style.left = (lastX + 12) + 'px';
         ghost.style.top = (lastY + 8) + 'px';
@@ -2135,7 +2225,7 @@
       } else {
         ghost.className = 'drag-chip';
         ghost.style.background = item.kind === 'task' ? '#6b7280' : (raw.color || '#2563eb');
-        ghost.textContent = (item.kind === 'task' ? '☑ ' : '') + raw.title;
+        ghost.textContent = (item.kind === 'task' ? '☑ ' : '') + raw.title + (selected.size > 1 && selected.has(itemKey(item.kind, raw)) ? `  (+${selected.size - 1} more)` : '');
         document.body.appendChild(ghost);
       }
       el.classList.add('moving');
@@ -2174,6 +2264,19 @@
       justDragged = true; setTimeout(() => { justDragged = false; }, 80);
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
       let patch = null;
+      if (selected.size > 1 && selected.has(itemKey(item.kind, raw))) {          // several items selected: move them all together
+        let dayDiff = 0, minDiff = 0;
+        if (timeMode) {
+          dayDiff = Math.round((pdk(tgtCol.dataset.date) - pdk(grabDate)) / 864e5);
+          minDiff = minute - (raw.startDt.getHours() * 60 + raw.startDt.getMinutes());
+        } else if (tgtCell && grabDate) dayDiff = Math.round((pdk(tgtCell.dataset.date) - pdk(grabDate)) / 864e5);
+        const list = groupMoves(dayDiff, minDiff, tz);
+        if (!list.length) { if (ghost) ghost.remove(); return; }
+        ghost.classList.add('saving');
+        if (!timeMode) ghost.style.display = 'none';
+        applyMoves(list, ghost);
+        return;
+      }
       if (timeMode) {
         const col = tgtCol;
         const [y, m, d] = col.dataset.date.split('-').map(Number);
