@@ -609,6 +609,15 @@
     .time-event .rz::after { content: ''; position: absolute; left: 50%; margin-left: -10px; width: 20px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.0); }
     .time-event:hover .rz::after { background: rgba(255,255,255,.75); }
     .time-event .rz-top::after { top: 1px; } .time-event .rz-bot::after { bottom: 1px; }
+
+    .board-col.due-today { background: #fde8e8; }
+    .board-col.due-today .board-col-head { color: #b91c1c; }
+    .board-col.due-week { background: #e3ecfd; }
+    .board-col.due-week .board-col-head { color: #1d4ed8; }
+    .board-col.due-today .board-card { border-left-color: #dc2626; }
+    .board-col.due-week .board-card { border-left-color: #2563eb; }
+    .bc-list { display: inline-block; margin-top: 4px; margin-right: 6px; font-size: 11px; color: #6b7280; background: #f3f4f6; border-radius: 8px; padding: 0 7px; }
+    .board-sep { flex: 0 0 2px; background: #d1d5db; border-radius: 2px; align-self: stretch; margin: 4px 2px; }
   </style>
 </head>
 <body>
@@ -817,6 +826,8 @@
   let boardDrag = null;       // task being dragged
   let boardKeepAdd = null;    // keep the quick-add box open on this list after adding
   try { boardShowDone = localStorage.getItem('gcalBoardDone') === '1'; } catch(e) {}
+  let boardShowDue = true;    // Today / This week columns
+  try { boardShowDue = localStorage.getItem('gcalBoardDue') !== '0'; } catch(e) {}
 
   // ── Built-in Client ID ─────────────────────────────────────
   // Paste your Google OAuth Client ID here ONCE. A Client ID is not a secret;
@@ -2632,13 +2643,15 @@
     return `<span class="bc-due${cls}">🗓 ${esc(label)}</span>`;
   }
 
-  function boardCardHtml(t) {
+  function boardCardHtml(t, showList) {
     boardCards.push(t);
     const i = boardCards.length - 1;
+    const lst = showList ? gcalTaskLists.find(l => l.id === t.listId) : null;
+    const listTag = lst ? `<span class="bc-list">${esc(lst.title)}</span>` : '';
     const notes = t.notes ? `<div class="bc-notes">${esc(t.notes)}</div>` : '';
     return `<div class="board-card${t.completed ? ' done' : ''}${t.parent ? ' sub' : ''}" draggable="true" data-bidx="${i}">
       <div class="bc-check${t.completed ? ' on' : ''}" data-bcheck="${i}" title="${t.completed ? 'Mark as not done' : 'Mark as done'}"></div>
-      <div class="bc-main"><div class="bc-title">${esc(t.title)}</div>${notes}${dueChip(t)}</div>
+      <div class="bc-main"><div class="bc-title">${esc(t.title)}</div>${notes}${listTag}${dueChip(t)}</div>
     </div>`;
   }
 
@@ -2658,9 +2671,22 @@
     return { next, prev: idx > 0 ? cards[idx - 1] : null };
   }
 
+  // Saturday of this week (the calendar's week runs Sunday–Saturday)
+  function weekEndKey() {
+    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + (6 - d.getDay()));
+    return fdk(d);
+  }
   async function boardDrop(task, colId, prevTask) {
     try {
-      if (colId === '__done__') {
+      if (colId === '__today__' || colId === '__week__') {
+        const todayK = fdk(new Date()), endK = weekEndKey();
+        const cur = task.due ? fdk(task.due) : null;
+        let nd;
+        if (colId === '__today__') nd = todayK;
+        else nd = (cur && cur > todayK && cur <= endK) ? cur : endK;       // already later this week → keep; otherwise the end of the week
+        if (task.completed) await gcalApi('PATCH', taskApiUrl(task), { status: 'needsAction', completed: null });
+        if (nd !== cur) await gcalApi('PATCH', taskApiUrl(task), { due: `${nd}T00:00:00.000Z` });
+      } else if (colId === '__done__') {
         if (task.completed) return;
         await gcalApi('PATCH', taskApiUrl(task), { status: 'completed' });
       } else {
@@ -2687,8 +2713,24 @@
 
     let html = `<div class="board-toolbar">
       <label><input type="checkbox" id="boardShowDone" ${boardShowDone ? 'checked' : ''}> Show completed</label>
-      <span class="board-hint">Drag cards between columns · click a card to edit · on touch screens, open a card and change its list</span>
+      <label><input type="checkbox" id="boardShowDue" ${boardShowDue ? 'checked' : ''}> Today / This week columns</label>
+      <span class="board-hint">Drag cards between columns · drop on Today / This week to change the due date · click a card to edit</span>
     </div><div class="board">`;
+
+    if (boardShowDue) {
+      const todayK = fdk(new Date()), endK = weekEndKey();
+      const open = googleTasks.filter(t => !t.completed && t.due);
+      const byDue = (a, b) => a.due - b.due || a.order - b.order;
+      const todayItems = open.filter(t => fdk(t.due) <= todayK).sort(byDue);                 // includes overdue
+      const weekItems  = open.filter(t => fdk(t.due) > todayK && fdk(t.due) <= endK).sort(byDue);
+      html += `<div class="board-col due-today"><div class="board-col-head"><span>📅 Due today</span><span class="board-col-count">${todayItems.length}</span></div><div class="board-cards" data-col="__today__">`;
+      todayItems.forEach(t => { html += boardCardHtml(t, true); });
+      if (!todayItems.length) html += '<div class="board-empty">Nothing due today 🎉</div>';
+      html += `</div></div><div class="board-col due-week"><div class="board-col-head"><span>🗓 Due this week</span><span class="board-col-count">${weekItems.length}</span></div><div class="board-cards" data-col="__week__">`;
+      weekItems.forEach(t => { html += boardCardHtml(t, true); });
+      if (!weekItems.length) html += '<div class="board-empty">Nothing else due this week</div>';
+      html += '</div></div><div class="board-sep"></div>';
+    }
 
     gcalTaskLists.forEach(l => {
       const items = googleTasks.filter(t => t.listId === l.id).sort((a, b) => a.order - b.order);
@@ -2709,6 +2751,11 @@
     html += '</div>';
     root.innerHTML = html;
 
+    document.getElementById('boardShowDue').addEventListener('change', e => {
+      boardShowDue = e.target.checked;
+      try { localStorage.setItem('gcalBoardDue', boardShowDue ? '1' : '0'); } catch(err) {}
+      renderBoardView();
+    });
     // show / hide the Done column
     document.getElementById('boardShowDone').addEventListener('change', async e => {
       boardShowDone = e.target.checked;
@@ -2755,7 +2802,7 @@
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
         clearBoardIndicators(root);
-        if (zone.dataset.col === '__done__') { zone.classList.add('drop-end'); return; }
+        if (zone.dataset.col === '__done__' || zone.dataset.col === '__today__' || zone.dataset.col === '__week__') { zone.classList.add('drop-end'); return; }
         const { next } = boardInsertPoint(zone, e.clientY);
         if (next) next.classList.add('drop-before'); else zone.classList.add('drop-end');
       });
