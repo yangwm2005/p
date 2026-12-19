@@ -594,6 +594,14 @@
     .time-event.sel, .allday-chip.sel, .month-event.sel { outline: 2px solid #111827; outline-offset: 1px; box-shadow: 0 0 0 4px rgba(102,126,234,0.45); z-index: 6; position: relative; }
     .time-event.sel { position: absolute; }
     body.paste-ready .day-column, body.paste-ready .allday-cell, body.paste-ready .month-day, body.paste-ready [data-item] { cursor: copy !important; }
+
+    /* ── Drag to move ── */
+    [data-item].movable { cursor: grab; }
+    .drag-ghost { position: absolute; z-index: 30; pointer-events: none; border-radius: 6px; padding: 2px 6px; font-size: 0.72rem; font-weight: 700; color: #fff; opacity: .88; box-shadow: 0 6px 18px rgba(0,0,0,.28); outline: 2px dashed rgba(255,255,255,.85); overflow: hidden; }
+    .drag-ghost.saving { opacity: .55; }
+    .drag-chip { position: fixed; z-index: 3000; pointer-events: none; border-radius: 6px; padding: 3px 9px; font-size: 0.78rem; font-weight: 700; color: #fff; opacity: .9; box-shadow: 0 6px 18px rgba(0,0,0,.28); max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    [data-item].moving { opacity: .35; }
+    .month-day.move-target, .allday-cell.move-target { background: #dbeafe !important; box-shadow: inset 0 0 0 2px #2563eb; }
   </style>
 </head>
 <body>
@@ -2029,11 +2037,163 @@
   // ============================================================
   // Click handlers shared by all views
   // ============================================================
+  // ── Press an event/task, drag, release: move it to another day and/or time ──
+  async function applyMove(item, patch, ghost) {
+    const raw = item.raw;
+    const url = item.kind === 'task' ? taskApiUrl(raw)
+      : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(raw.calendarId)}/events/${encodeURIComponent(raw.id)}`;
+    try {
+      await gcalApi('PATCH', url, patch);
+      const st = itemModalState;
+      if (st && st.editing && !st.dirty && ((st.event && st.event.id === raw.id) || (st.task && st.task.id === raw.id))) closeItemModal(true);
+      showToast('Moved');
+    } catch (err) {
+      alert('Could not move it: ' + (err && err.message || err));
+    }
+    try { await refreshAll(); } finally { if (ghost) ghost.remove(); }
+  }
+
+  function startMove(el, item, down) {
+    const raw = item.raw;
+    const timeMode = el.classList.contains('time-event');
+    const grabDate = (el.closest('[data-date]') || {}).dataset ? el.closest('[data-date]').dataset.date : null;
+    const elRect = el.getBoundingClientRect();
+    const grabOff = down.clientY - elRect.top;
+    const durMs = item.kind === 'event' && !raw.allDay ? raw.endDt - raw.startDt : 0;
+    let moved = false, ghost = null, tgtCol = null, tgtCell = null, lastX = down.clientX, lastY = down.clientY, timer = null, cancelled = false;
+    let minute = 0;
+    const tb = el.closest('.time-body');
+
+    const colAt = (x, y) => { const t = document.elementFromPoint(x, y); return t && t.closest('.day-column'); };
+    const cellAt = (x, y) => { const t = document.elementFromPoint(x, y); return t && t.closest('.month-day, .allday-cell'); };
+
+    const paint = () => {
+      if (timeMode) {
+        const col = colAt(lastX, lastY) || tgtCol;
+        if (!col) return;
+        if (col !== tgtCol) { tgtCol = col; col.appendChild(ghost); }
+        const dur = Math.max(15, Math.round(durMs / 60000));
+        const y = lastY - col.getBoundingClientRect().top - grabOff;
+        minute = Math.max(0, Math.min(1440 - Math.min(dur, 1440), Math.round(y / 12.5) * 15));
+        ghost.style.top = (minute / 60 * 50) + 'px';
+        ghost.style.height = (dur / 60 * 50) + 'px';
+        ghost.textContent = raw.title + '  ' + fmtMin(minute) + '–' + fmtMin((minute + dur) % 1440);
+      } else {
+        ghost.style.left = (lastX + 12) + 'px';
+        ghost.style.top = (lastY + 8) + 'px';
+        const c = cellAt(lastX, lastY);
+        if (c !== tgtCell) {
+          if (tgtCell) tgtCell.classList.remove('move-target');
+          tgtCell = c;
+          if (c) c.classList.add('move-target');
+        }
+      }
+    };
+    const tick = () => {                       // scroll the hours when the pointer nears the top/bottom edge
+      if (!timeMode || !tb) return;
+      const r = tb.getBoundingClientRect();
+      if (lastY < r.top + 30) tb.scrollTop -= 12;
+      else if (lastY > r.bottom - 30) tb.scrollTop += 12;
+      else return;
+      paint();
+    };
+    const begin = () => {
+      moved = true;
+      ghost = document.createElement('div');
+      if (timeMode) {
+        ghost.className = 'drag-ghost';
+        ghost.style.left = '2px'; ghost.style.right = '2px';
+        ghost.style.background = raw.color || '#2563eb';
+        tgtCol = el.closest('.day-column');
+        tgtCol.appendChild(ghost);
+      } else {
+        ghost.className = 'drag-chip';
+        ghost.style.background = item.kind === 'task' ? '#6b7280' : (raw.color || '#2563eb');
+        ghost.textContent = (item.kind === 'task' ? '☑ ' : '') + raw.title;
+        document.body.appendChild(ghost);
+      }
+      el.classList.add('moving');
+      document.body.classList.add('dragging');
+      timer = setInterval(tick, 30);
+    };
+    const cleanup = () => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+      document.removeEventListener('keydown', key, true);
+      clearInterval(timer);
+      document.body.classList.remove('dragging');
+      el.classList.remove('moving');
+      if (tgtCell) tgtCell.classList.remove('move-target');
+    };
+    const move = ev => {
+      lastX = ev.clientX; lastY = ev.clientY;
+      if (!moved) {
+        if (Math.hypot(lastX - down.clientX, lastY - down.clientY) < 5) return;     // a tiny wobble is still a click
+        begin();
+      }
+      paint();
+    };
+    const key = ev => {
+      if (ev.key !== 'Escape') return;
+      ev.stopPropagation(); ev.preventDefault();
+      cancelled = true;
+      cleanup();
+      if (ghost) ghost.remove();
+      justDragged = true; setTimeout(() => { justDragged = false; }, 80);
+    };
+    const up = () => {
+      if (cancelled) return;
+      cleanup();
+      if (!moved) return;
+      justDragged = true; setTimeout(() => { justDragged = false; }, 80);
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      let patch = null;
+      if (timeMode) {
+        const col = tgtCol;
+        const [y, m, d] = col.dataset.date.split('-').map(Number);
+        const ns = new Date(y, m - 1, d, 0, minute);
+        if (ns.getTime() !== raw.startDt.getTime()) {
+          const ne = new Date(ns.getTime() + durMs);
+          patch = { start: { dateTime: ns.toISOString(), timeZone: tz }, end: { dateTime: ne.toISOString(), timeZone: tz } };
+        }
+      } else if (tgtCell && grabDate) {
+        const diff = Math.round((pdk(tgtCell.dataset.date) - pdk(grabDate)) / 864e5);
+        if (diff !== 0) {
+          if (item.kind === 'task') patch = { due: `${addDaysKey(fdk(raw.due), diff)}T00:00:00.000Z` };
+          else if (raw.allDay) patch = { start: { date: addDaysKey(raw.start, diff) }, end: { date: addDaysKey(raw.end, diff + 1) } };
+          else {
+            const ns = new Date(raw.startDt); ns.setDate(ns.getDate() + diff);
+            const ne = new Date(ns.getTime() + durMs);
+            patch = { start: { dateTime: ns.toISOString(), timeZone: tz }, end: { dateTime: ne.toISOString(), timeZone: tz } };
+          }
+        }
+      }
+      if (!patch) { if (ghost) ghost.remove(); return; }
+      ghost.classList.add('saving');
+      if (!timeMode) ghost.style.display = 'none';
+      applyMove(item, patch, ghost);
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+    document.addEventListener('keydown', key, true);
+  }
+
   function attachItemHandlers(root) {
     root.querySelectorAll('[data-item]').forEach(el => {
-      el.addEventListener('mousedown', e => { if (e.shiftKey || e.metaKey || e.ctrlKey) e.preventDefault(); });   // no text selection while multi-selecting
+      const it0 = renderedItems[+el.dataset.item];
+      const movable = !!it0 && isAuthorized && (it0.kind === 'task' || canEditCalendar(it0.raw.calendarId));
+      if (movable) el.classList.add('movable');
+      el.addEventListener('mousedown', e => {
+        if (e.shiftKey || e.metaKey || e.ctrlKey) { e.preventDefault(); return; }   // no text selection while multi-selecting
+        if (e.button !== 0 || e.altKey || !movable) return;
+        const item = renderedItems[+el.dataset.item];
+        if (!item) return;
+        e.preventDefault();                                                          // no text selection while dragging
+        startMove(el, item, e);
+      });
       el.addEventListener('click', e => {
         e.stopPropagation();
+        if (justDragged) return;
         const item = renderedItems[+el.dataset.item];
         if (!item) return;
         if (isPasteClick(e)) {                                   // Command/Ctrl+click: paste at this spot
