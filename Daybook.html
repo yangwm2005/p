@@ -574,6 +574,25 @@
     .cs-btn.primary:hover { background: var(--accent-dark); }
     .cs-cancel { display: block; width: 100%; background: none; border: none; color: var(--muted); font-size: 15px; font-family: inherit; cursor: pointer; padding: 8px; }
 
+    /* ===== RECENT ENTRIES quick-view list ===== */
+    aside > * { flex-shrink: 0; }
+    .recent-card { background: #f9fbf9; border: 1px solid var(--border); border-radius: 14px; padding: 12px 10px 8px; display: flex; flex-direction: column; min-height: 0; }
+    .recent-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 8px; }
+    .recent-title { font-size: 12px; font-weight: 700; color: var(--accent-dark); text-transform: uppercase; letter-spacing: 0.04em; }
+    .recent-count { font-size: 12px; color: var(--muted); }
+    .recent-list { display: flex; flex-direction: column; gap: 6px; }
+    .recent-item { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; cursor: pointer; text-align: left; }
+    .recent-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+    .recent-item.active { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+    .recent-meta { font-size: 11.5px; font-weight: 700; color: var(--accent-dark); display: flex; justify-content: space-between; gap: 6px; }
+    .recent-meta .rt { color: var(--muted); font-weight: 600; }
+    .recent-ttl { font-size: 14px; font-weight: 700; color: var(--text); margin-top: 2px; overflow-wrap: anywhere; }
+    .recent-excerpt { font-size: 13px; line-height: 1.4; color: #4a5d55; margin-top: 2px; overflow-wrap: anywhere;
+      display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+    .recent-item.open .recent-excerpt { -webkit-line-clamp: unset; display: block; }
+    .recent-more { background: none; border: none; font-family: inherit; font-size: 12px; color: var(--accent-dark); font-weight: 600; cursor: pointer; padding: 2px 0 0; }
+    .recent-empty { font-size: 13px; color: var(--muted); padding: 6px 4px; }
+
     /* ===== MOBILE / PHONE FRAME ===== */
     html { -webkit-text-size-adjust: 100%; }
     .menu-btn { display: none; }
@@ -755,6 +774,11 @@
           <button id="nextMonth" title="Next Month">›</button>
         </div>
         <div class="calendar-grid" id="calendarGrid"></div>
+      </div>
+
+      <div class="recent-card">
+        <div class="recent-head"><span class="recent-title">🕘 Recent entries</span><span class="recent-count" id="recentCount"></span></div>
+        <div class="recent-list" id="recentList"></div>
       </div>
     </aside>
 
@@ -965,9 +989,20 @@
 
     let hoverPopoverTimer = null;
 
+    // ids the user deleted locally that the cloud may not have heard about yet
+    // (stops a fast delete of a brand-new entry from being "restored" by the sync echo)
+    var knownEntryIds = null, pendingDeletes = null;
+    function trackDeletions() {
+      if (!pendingDeletes) pendingDeletes = new Set();
+      const now = new Set(entries.map(e => String(e.id)));
+      if (knownEntryIds) knownEntryIds.forEach(id => { if (!now.has(id)) pendingDeletes.add(id); });
+      knownEntryIds = now;
+    }
     function saveEntries() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
       try { scheduleCloudPush(); } catch (e) { /* cloud not ready yet */ }
+      try { scheduleRecent(); } catch (e) { /* list not ready yet */ }
+      try { trackDeletions(); } catch (e) { /* ignore */ }
     }
 
     function showToast(msg) {
@@ -1682,7 +1717,7 @@
         header.querySelector('.cal-btn').addEventListener('click', (e) => { e.stopPropagation(); openCalSendModal(entry.id); });
         header.querySelector('.del-btn').addEventListener('click', (e) => {
           e.stopPropagation();
-          if (confirm('Delete this entry?')) {
+          if (!entryHasContent(entry) || confirm('Delete this entry?')) {
             entries = entries.filter(x => x.id !== entry.id);
             saveEntries();
             renderCalendar();
@@ -2662,7 +2697,9 @@
         const id = String(e.id); seen.add(id);
         if (cloudSigs[id] !== entrySig(e)) upserts.push(e);
       });
-      const deletes = Object.keys(cloudSigs).filter(id => !seen.has(id));
+      const dset = new Set(Object.keys(cloudSigs).filter(id => !seen.has(id)));
+      if (pendingDeletes) pendingDeletes.forEach(id => { if (!seen.has(id)) dset.add(id); });
+      const deletes = [...dset];
       return { upserts, deletes };
     }
     function scheduleCloudPush() {
@@ -2696,7 +2733,7 @@
         }
         if (cloudUser && cloudUser.uid === uid) {
           pushed.forEach(([id, sig]) => { cloudSigs[id] = sig; });
-          deletes.forEach(id => { delete cloudSigs[id]; });
+          deletes.forEach(id => { delete cloudSigs[id]; if (pendingDeletes) pendingDeletes.delete(id); });
           saveSigs();
           setSyncStatus('synced');
         }
@@ -2759,6 +2796,7 @@
       const next = [];
       let changed = false;
       cloudMap.forEach((ce, id) => {
+        if (!localById.has(id) && pendingDeletes && pendingDeletes.has(id)) deletedLocal.add(id);
         if (deletedLocal.has(id)) return;
         const le = localById.get(id);
         if (le && dirty.has(id)) { next.push(le); return; }
@@ -2779,6 +2817,7 @@
       });
 
       entries = next;
+      knownEntryIds = new Set(entries.map(e => String(e.id)));
       localStorage.setItem(OWNER_KEY, uid);
       localStorage.setItem(initKey(uid), '1');
       saveSigs();
@@ -3277,6 +3316,60 @@
       saveEditorEntry(false);
       if (editingEntryId) openCalSendModal(editingEntryId);
     });
+
+    // ===== Recent entries quick view (newest first, ~100-word excerpts) =====
+    const RECENT_LIMIT = 20, RECENT_WORDS = 100;
+    function recentExcerpt(e) {
+      const words = (e.blocks || []).map(b => (b.text || '').trim()).filter(Boolean).join(' ').split(/\s+/).filter(Boolean);
+      const cut = words.length > RECENT_WORDS;
+      return { text: words.slice(0, RECENT_WORDS).join(' ') + (cut ? '…' : ''), long: words.length > 30 };
+    }
+    function renderRecent() {
+      const box = document.getElementById('recentList');
+      if (!box) return;
+      const list = entries.filter(entryHasContent).slice()
+        .sort((a, b) => (b.date + entryTimeToHHMM(b.time)).localeCompare(a.date + entryTimeToHHMM(a.time)) || (b.id > a.id ? 1 : -1))
+        .slice(0, RECENT_LIMIT);
+      document.getElementById('recentCount').textContent = list.length ? list.length + ' latest' : '';
+      if (!list.length) { box.innerHTML = '<div class="recent-empty">No entries yet.</div>'; return; }
+      box.innerHTML = list.map(e => {
+        const ex = recentExcerpt(e);
+        return `<div class="recent-item${e.date === selectedDate && activeView === 'home' ? ' active' : ''}" data-rid="${escapeHtml(e.id)}">
+          <div class="recent-meta"><span>${escapeHtml(getDisplayDate(e.date))}</span><span class="rt">${escapeHtml(e.time || '')}</span></div>
+          ${e.title && e.title.trim() ? `<div class="recent-ttl">${escapeHtml(e.title.trim())}</div>` : ''}
+          ${ex.text ? `<div class="recent-excerpt">${escapeHtml(ex.text)}</div>` : ''}
+          ${ex.long ? '<button class="recent-more" data-more="1">Show more ▾</button>' : ''}
+        </div>`;
+      }).join('');
+    }
+    let recentTimer = null;
+    function scheduleRecent() { clearTimeout(recentTimer); recentTimer = setTimeout(renderRecent, 400); }
+    document.getElementById('recentList').addEventListener('click', (ev) => {
+      const item = ev.target.closest('.recent-item');
+      if (!item) return;
+      if (ev.target.closest('[data-more]')) {
+        const open = item.classList.toggle('open');
+        ev.target.textContent = open ? 'Show less ▴' : 'Show more ▾';
+        return;
+      }
+      const entry = entries.find(x => String(x.id) === item.dataset.rid);
+      if (!entry) return;
+      activeView = 'home'; activeTagFilter = null; searchQuery = '';
+      const si = document.getElementById('searchInput'); if (si) si.value = '';
+      document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === 'home'));
+      selectedDate = entry.date;
+      const [y, m] = entry.date.split('-').map(Number);
+      currentYear = y; currentMonth = m - 1;
+      renderCalendar(); renderFeed();
+      document.body.classList.remove('drawer-open');
+      const card = document.querySelector(`.entry-card[data-entry-id="${CSS.escape(String(entry.id))}"]`);
+      if (card) { card.scrollIntoView({ block: 'center', behavior: 'smooth' }); card.style.transition = 'box-shadow .3s'; card.style.boxShadow = '0 0 0 3px var(--accent)'; setTimeout(() => card.style.boxShadow = '', 1400); }
+    });
+    // keep the list fresh whenever the feed/calendar redraw or entries are saved
+    (function () {
+      const rf = renderFeed;
+      renderFeed = function () { const r = rf.apply(this, arguments); renderRecent(); return r; };
+    })();
 
     // ===== Mobile drawer (calendar + nav slide in from the left) =====
     (function () {
