@@ -630,6 +630,7 @@
     #selBar button.danger { background: #dc2626; } #selBar button.danger:hover { background: #b91c1c; }
     #selBar .sb-hint { color: #9ca3af; font-size: 12px; margin-right: 4px; }
     @media (max-width: 700px) { #selBar .sb-hint { display: none; } }
+    .board-card.sel, .task-item.sel { outline: 2px solid #111827; outline-offset: 1px; box-shadow: 0 0 0 4px rgba(102,126,234,0.45); }
   </style>
 </head>
 <body>
@@ -1318,6 +1319,14 @@
     document.querySelectorAll('[data-item]').forEach(el => {
       const it = renderedItems[+el.dataset.item];
       el.classList.toggle('sel', !!it && selected.has(itemKey(it.kind, it.raw)));
+    });
+    document.querySelectorAll('.board-card').forEach(c => {
+      const t = boardCards[+c.dataset.bidx];
+      c.classList.toggle('sel', !!t && selected.has(itemKey('task', t)));
+    });
+    document.querySelectorAll('#tasksList [data-edit-task]').forEach(el => {
+      const t = googleTasks[+el.dataset.editTask];
+      el.closest('.task-item').classList.toggle('sel', !!t && selected.has(itemKey('task', t)));
     });
     updateSelBar();
   }
@@ -2715,17 +2724,20 @@
       const dueStr = task.due ? task.due.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'No date';
       html += `<div class="task-item">
         <div class="task-check" data-complete="${i}" title="Mark as complete"></div>
-        <div class="task-title" data-edit-task="${i}" title="Click to edit">${esc(task.title)}</div>
+        <div class="task-title" data-edit-task="${i}" title="Double-click to edit">${esc(task.title)}</div>
         <div class="task-due">${esc(dueStr)}</div>
       </div>`;
     });
     list.innerHTML = html;
+    applySelection();
 
     list.querySelectorAll('[data-complete]').forEach(el => {
       el.addEventListener('click', () => completeTask(googleTasks[+el.dataset.complete]));
     });
     list.querySelectorAll('[data-edit-task]').forEach(el => {
-      el.addEventListener('click', () => openItemModal({ task: googleTasks[+el.dataset.editTask] }));
+      const t = () => googleTasks[+el.dataset.editTask];
+      el.addEventListener('click', () => { selectOnly('task', t()); if (t().listId) lsSet('gcalLastTaskList', t().listId); });   // single click: select
+      el.addEventListener('dblclick', () => { selectOnly('task', t()); openItemModal({ task: t() }); });                           // double click: edit
     });
   }
 
@@ -2877,6 +2889,7 @@
     }
     html += '</div>';
     root.innerHTML = html;
+    applySelection();
 
     document.getElementById('boardShowDue').addEventListener('change', e => {
       boardShowDue = e.target.checked;
@@ -2896,6 +2909,13 @@
       const t = boardCards[+card.dataset.bidx];
       card.addEventListener('click', e => {
         if (e.target.closest('[data-bcheck]')) return;
+        if (e.shiftKey) { toggleSelect('task', t); return; }
+        selectOnly('task', t);                                          // single click: select
+        if (t.listId) lsSet('gcalLastTaskList', t.listId);
+      });
+      card.addEventListener('dblclick', e => {                            // double click: edit
+        if (e.target.closest('[data-bcheck]') || e.shiftKey) return;
+        selectOnly('task', t);
         openItemModal({ task: t });
       });
       card.addEventListener('dragstart', e => {
