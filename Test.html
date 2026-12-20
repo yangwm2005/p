@@ -688,6 +688,10 @@
     .sn-empty { font-size: 12px; color: #9ca3af; padding: 4px; }
     .wk-badge { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 10px; background: #fee2e2; color: #dc2626; font-size: 0.8em; font-weight: 700; vertical-align: middle; }
     .wk-corner { color: #ef4444; font-weight: 700; font-size: 0.8rem; }
+
+    .mail-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin: 4px 6px 0 0; padding: 2px 9px; border: 1px solid #fca5a5; background: #fef2f2; color: #b91c1c; border-radius: 12px; font-size: 12px; font-weight: 600; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: inherit; }
+    .mail-chip:hover { background: #fee2e2; border-color: #f87171; text-decoration: underline; }
+    .mail-links { display: flex; flex-wrap: wrap; padding-top: 2px; min-width: 0; }
   </style>
 </head>
 <body>
@@ -843,6 +847,8 @@
       <span class="dr-icon" style="margin-top:8px;">📝</span>
       <textarea class="dr-input" id="imDesc" rows="2" placeholder="Add description"></textarea>
     </div>
+
+    <div class="dr-row hidden" id="imLinksRow"><span class="dr-icon">✉️</span><div id="imLinks" class="mail-links"></div></div>
 
     <div class="dr-note hidden" id="imReadonly">Read-only calendar: this item cannot be edited here.</div>
     <button class="gcal-popup-btn dr-link hidden" id="imOpenLink">🔗 Open in Google Calendar</button>
@@ -1448,6 +1454,15 @@
     showToast(failed ? `Deleted ${list.length - failed}, ${failed} failed` : `Deleted ${list.length} item${list.length > 1 ? 's' : ''}`);
     await refreshAll();
   }
+  document.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('[data-mail]');
+    if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    openMailPopup(b.dataset.mail);
+  }, true);
+  document.addEventListener('dblclick', e => { if (e.target.closest && e.target.closest('[data-mail]')) e.stopPropagation(); }, true);
+  document.addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('[data-mail]')) e.stopPropagation(); }, true);
+
   function initSelBar() {
     const bar = document.createElement('div');
     bar.id = 'selBar';
@@ -1797,6 +1812,9 @@
     byId('drBar').style.background = color;
     byId('imTitle').value = title;
     byId('imDesc').value = desc;
+    const _ml = opts.task ? mailLinks(opts.task) : [];
+    byId('imLinks').innerHTML = _ml.map(x => `<button type="button" class="mail-chip" data-mail="${esc(x.link)}" title="Open this email in a pop-up window">✉ ${esc(x.description || 'Open email')}</button>`).join('');
+    byId('imLinksRow').classList.toggle('hidden', !_ml.length);
     byId('imAllDay').checked = allDay;
     byId('imStartDate').value = sDate;
     byId('imEndDate').value = eDate;
@@ -2077,6 +2095,7 @@
       completed: t.status === 'completed',
       completedAt: t.completed || '',
       parent: t.parent || '',
+      links: (t.links || []).filter(x => x && x.link).map(x => ({ type: x.type || '', description: x.description || '', link: x.link })),
       order,            // position inside its list (used by the board)
       isTask: true,
     };
@@ -3002,6 +3021,28 @@
     return `<span class="bc-due${cls}">🗓 ${esc(label)}</span>`;
   }
 
+  // ── Email linked to a task (tasks made from Gmail carry a link to the message) ──
+  function accountEmail() {
+    const p = gcalCalendars.find(c => c.primary && /@/.test(c.id)) || gcalCalendars.find(c => /@.*\./.test(c.id) && !/group\.|calendar\.google/.test(c.id));
+    return p ? p.id : '';
+  }
+  // open the link in the right Gmail account (u/0 is just "the first signed-in account")
+  function mailUrl(link) {
+    const em = accountEmail();
+    return em ? link.replace(/(mail\.google\.com\/mail\/)u\/\d+\//, `$1u/${encodeURIComponent(em)}/`) : link;
+  }
+  function openMailPopup(link) {
+    const url = mailUrl(link), w = 1000, h = 760;
+    const left = Math.round(window.screenX + (window.outerWidth - w) / 2), top = Math.round(window.screenY + (window.outerHeight - h) / 2);
+    const win = window.open(url, 'gmail_task', `width=${w},height=${h},left=${left},top=${top},resizable=yes,scrollbars=yes`);
+    if (!win) window.open(url, '_blank');             // popup blocked → plain new tab
+    else win.focus();
+  }
+  const mailLinks = t => (t.links || []).filter(x => x.type === 'email' || /mail\.google\.com/.test(x.link));
+  function mailChipsHtml(t) {
+    return mailLinks(t).map(x => `<button type="button" class="mail-chip" data-mail="${esc(x.link)}" title="Open this email in a pop-up window (sign in if asked)">✉ ${esc(x.description || 'Open email')}</button>`).join('');
+  }
+
   function boardCardHtml(t, showList) {
     boardCards.push(t);
     const i = boardCards.length - 1;
@@ -3010,7 +3051,7 @@
     const notes = t.notes ? `<div class="bc-notes">${esc(t.notes)}</div>` : '';
     return `<div class="board-card${t.completed ? ' done' : ''}${t.parent ? ' sub' : ''}" draggable="true" data-bidx="${i}">
       <div class="bc-check${t.completed ? ' on' : ''}" data-bcheck="${i}" title="${t.completed ? 'Mark as not done' : 'Mark as done'}"></div>
-      <div class="bc-main"><div class="bc-title">${esc(t.title)}</div>${notes}${listTag}${dueChip(t)}</div>
+      <div class="bc-main"><div class="bc-title">${esc(t.title)}</div>${notes}${mailChipsHtml(t)}${listTag}${dueChip(t)}</div>
     </div>`;
   }
 
