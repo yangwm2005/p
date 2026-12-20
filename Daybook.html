@@ -1,0 +1,3164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Daybook - Inline Outliner Journal</title>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <style>
+    :root {
+      --bg: #f4f7f4;
+      --panel: #ffffff;
+      --accent: #38b26d;
+      --accent-dark: #2c9659;
+      --accent-soft: #e8f8ef;
+      --pink: #e91e63;
+      --text: #2c3e50;
+      --muted: #8fa39b;
+      --border: #e1e8e3;
+      --rail: #222629;
+      --base-font: 18px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; font-size: var(--base-font); }
+
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 22px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-shrink: 0;
+      z-index: 10;
+    }
+    .logo { font-weight: 800; font-size: 24px; color: var(--accent-dark); letter-spacing: 0.5px; cursor: pointer; }
+    .today-badge { background: #aab5af; color: white; padding: 5px 14px; border-radius: 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+    .today-badge:hover { background: var(--accent); }
+    .search-bar {
+      flex: 1; max-width: 440px; display: flex; align-items: center;
+      background: #f8faf9; border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px;
+    }
+    .search-bar input { border: none; background: transparent; outline: none; width: 100%; font-size: 16px; color: var(--text); }
+    .header-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+    .btn {
+      background: #fff; border: 1px solid var(--border); padding: 8px 13px;
+      border-radius: 9px; font-size: 15px; cursor: pointer; font-weight: 500; color: var(--text);
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn:hover { background: #f0f4f1; }
+
+    .main-layout { display: flex; flex: 1; overflow: hidden; }
+
+    aside {
+      width: 310px; background: var(--panel); border-right: 1px solid var(--border);
+      padding: 16px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto;
+      overflow-x: visible;
+    }
+    .nav-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
+    .nav-item {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 12px 4px; border-radius: 9px; border: 1px solid var(--border);
+      background: #f9fbf9; font-size: 13px; cursor: pointer; gap: 6px; color: var(--text);
+    }
+    .nav-item.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); font-weight: 700; }
+
+    .calendar-card { border: 1px solid var(--border); border-radius: 14px; padding: 16px; position: relative; }
+    .calendar-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .calendar-title { font-size: 18px; font-weight: 700; }
+    .cal-icon-btn {
+      background: none; border: 1px solid var(--border); border-radius: 8px;
+      width: 34px; height: 34px; cursor: pointer; display: flex;
+      align-items: center; justify-content: center; font-size: 18px;
+    }
+    .cal-icon-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+
+    .selected-date {
+      background: #eef2ef; padding: 10px 14px; border-radius: 9px; font-size: 15px;
+      font-weight: 600; margin-bottom: 12px; display: flex; align-items: center; gap: 9px;
+    }
+    .dot { width: 9px; height: 9px; background: var(--pink); border-radius: 50%; }
+    .cal-controls { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 10px; }
+    .cal-controls button { border: 1px solid var(--border); background: #fff; border-radius: 7px; width: 32px; height: 32px; cursor: pointer; font-size: 18px; }
+    .calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; text-align: center; font-size: 14px; }
+    .cal-day-name { color: var(--muted); font-weight: 700; font-size: 12px; padding-bottom: 5px; }
+    .cal-day {
+      aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
+      border-radius: 8px; cursor: pointer; font-weight: 500; font-size: 14px; position: relative;
+    }
+    .cal-day:hover { background: #eef7f1; }
+    .cal-day.has-entry { background: var(--accent); color: white; font-weight: 700; }
+    .cal-day.selected { background: var(--pink); color: white; font-weight: 700; }
+
+    .cal-count-badge {
+      position: absolute; bottom: 1px; right: 2px;
+      font-size: 9.5px; line-height: 1; font-weight: 700;
+      color: var(--accent-dark); background: rgba(255,255,255,0.88);
+      border-radius: 7px; padding: 1px 3.5px; min-width: 13px; text-align: center;
+      pointer-events: none;
+    }
+    .cal-day.selected .cal-count-badge { color: var(--pink); }
+    .cal-day.has-entry:not(.selected) .cal-count-badge {
+      background: rgba(255,255,255,0.92); color: var(--accent-dark);
+    }
+
+    .day-hover-popover {
+      position: fixed; z-index: 400; width: 320px; max-width: 84vw;
+      background: #fff; border: 1px solid var(--border); border-radius: 14px;
+      box-shadow: 0 12px 32px rgba(20, 40, 30, 0.18);
+      padding: 14px 16px; opacity: 0; pointer-events: none;
+      transition: opacity 0.14s; font-size: 14px; color: var(--text);
+    }
+    .day-hover-popover.visible { opacity: 1; pointer-events: auto; }
+    .dhp-heading {
+      font-weight: 800; color: var(--accent-dark); font-size: 15px;
+      margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #eef2ef;
+    }
+    .dhp-empty { color: var(--muted); font-style: italic; font-size: 13px; }
+    .dhp-entry { padding: 7px 0; border-bottom: 1px dashed #e8efea; }
+    .dhp-entry:last-child { border-bottom: none; padding-bottom: 0; }
+    .dhp-time { font-size: 12px; font-weight: 700; color: var(--accent-dark); }
+    .dhp-title { font-size: 14px; font-weight: 700; margin: 2px 0; }
+    .dhp-lines { font-size: 13px; line-height: 1.45; color: #34495e; display: flex; flex-direction: column; gap: 1px; }
+    .dhp-line { display: flex; gap: 5px; }
+    .dhp-bullet { color: var(--accent); font-weight: 800; }
+    .dhp-tags { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; }
+    .dhp-tag {
+      font-size: 11px; font-weight: 600; color: #2c7a51;
+      background: #eef5f1; border: 1px solid #d4eadf;
+      padding: 1px 7px; border-radius: 10px;
+    }
+
+    .month-picker-popover {
+      position: absolute; top: 54px; right: 16px; background: #fff;
+      border: 1px solid var(--border); border-radius: 14px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.12); padding: 14px;
+      width: 250px; z-index: 50; display: none;
+    }
+    .month-picker-popover.open { display: block; }
+    .picker-year-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-weight: 700; font-size: 17px; }
+    .picker-year-row button { border: 1px solid var(--border); background: #fff; border-radius: 7px; width: 30px; height: 30px; cursor: pointer; font-size: 17px; }
+    .picker-months-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+    .picker-month-btn { border: 1px solid var(--border); background: #f9fbf9; border-radius: 7px; padding: 8px 0; font-size: 14px; cursor: pointer; }
+    .picker-month-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+    .picker-month-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 700; }
+
+    main { flex: 1; overflow-y: auto; padding: 24px 44px; display: flex; flex-direction: column; align-items: center; }
+    .feed-container { width: 100%; max-width: 860px; display: flex; flex-direction: column; gap: 18px; padding-bottom: 90px; }
+
+    .view-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; padding: 0 4px; gap: 10px; flex-wrap: wrap; }
+    .view-header h2 { font-size: 22px; color: var(--text); }
+    .filter-chip {
+      display: inline-flex; align-items: center; gap: 7px;
+      background: var(--accent-soft); color: var(--accent-dark);
+      padding: 5px 12px; border-radius: 20px; font-size: 14px; font-weight: 600;
+    }
+    .filter-chip button { border: none; background: none; cursor: pointer; color: var(--accent-dark); font-weight: 700; font-size: 16px; }
+
+    .entry-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+      padding: 20px 24px; display: flex; flex-direction: column; gap: 12px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.025); transition: border-color 0.15s;
+    }
+    .entry-card:hover { border-color: #c9dfd2; }
+    .entry-header { display: flex; justify-content: space-between; align-items: center; }
+    .entry-time {
+      background: var(--accent-soft); color: var(--accent-dark); padding: 5px 12px;
+      border-radius: 20px; font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px;
+    }
+    .entry-title { font-weight: 700; font-size: 21px; color: var(--text); outline: none; border-radius: 6px; padding: 2px 4px; }
+    .entry-title:focus { background: #eef5f1; }
+    .entry-title:empty::before { content: attr(data-placeholder); color: #9aa8a0; font-weight: 500; }
+    .entry-actions { display: flex; gap: 6px; align-items: center; }
+    .entry-actions button {
+      background: none; border: 1px solid transparent; cursor: pointer; color: var(--muted);
+      font-size: 15px; padding: 4px 8px; border-radius: 7px; font-weight: 600;
+    }
+    .entry-actions button:hover { background: #eef5f1; color: var(--accent-dark); border-color: var(--border); }
+    .entry-actions button.del-btn:hover { color: var(--pink); background: #fde8ec; }
+    .entry-text { font-size: 18px; line-height: 1.6; color: #34495e; white-space: pre-wrap; }
+
+    .outline-preview { display: flex; flex-direction: column; gap: 3px; font-size: 17px; line-height: 1.55; color: #34495e; }
+    .outline-preview-row {
+      display: flex; align-items: flex-start; gap: 6px;
+      padding: 3px 4px; border-radius: 7px; transition: background 0.12s; position: relative;
+    }
+    .outline-preview-row:hover { background: #eef5f1; }
+    .outline-preview-row:focus-within { background: #e6f4ec; }
+    .outline-preview-bullet { color: var(--accent); font-weight: 800; font-size: 18px; flex-shrink: 0; user-select: none; }
+
+    .inline-block-input {
+      flex: 1; border: none; background: transparent; outline: none;
+      font-size: 18px; line-height: 1.55; color: var(--text);
+      font-family: inherit; resize: none; overflow: hidden;
+      min-height: 28px; padding: 0;
+    }
+    .inline-block-input::placeholder { color: #9aa8a0; font-style: italic; }
+
+    .outliner-handle {
+      border: none; background: none; cursor: pointer;
+      width: 26px; height: 28px; border-radius: 6px;
+      font-size: 17px; color: var(--muted);
+      display: inline-flex; align-items: center; justify-content: center;
+      opacity: 0; transition: opacity 0.12s, background 0.12s;
+      flex-shrink: 0;
+    }
+    .outline-preview-row:hover .outliner-handle,
+    .outline-preview-row:focus-within .outliner-handle,
+    .outliner-row:hover .outliner-handle,
+    .outliner-row:focus-within .outliner-handle,
+    .outliner-row.menu-open .outliner-handle { opacity: 1; }
+    .outliner-handle:hover { background: #d8eadf; color: var(--accent-dark); }
+
+    .outliner-collapse-btn {
+      border: none; background: none; cursor: pointer;
+      width: 22px; height: 28px; font-size: 15px;
+      color: var(--accent-dark); font-weight: 700;
+      display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0; opacity: 0.8;
+    }
+    .outliner-collapse-btn:hover { opacity: 1; transform: scale(1.12); }
+    .outliner-collapse-spacer { width: 22px; flex-shrink: 0; }
+    .outliner-collapsed-badge {
+      font-size: 13px; color: var(--accent-dark); background: var(--accent-soft);
+      border: 1px solid #d4eadf; padding: 2px 9px; border-radius: 12px;
+      margin-left: 6px; align-self: center; font-weight: 600; white-space: nowrap;
+    }
+
+    .outliner-actions-popover {
+      position: absolute; left: 30px; top: 32px; z-index: 30;
+      background: #fff; border: 1px solid var(--border);
+      border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.14);
+      padding: 8px 10px; display: none; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    .outliner-row.menu-open .outliner-actions-popover,
+    .outline-preview-row.menu-open .outliner-actions-popover { display: flex; }
+
+    .outliner-action-btn {
+      border: 1px solid var(--border); background: #f9fbf9;
+      border-radius: 7px; padding: 5px 9px; font-size: 13px;
+      cursor: pointer; color: var(--text); font-weight: 600;
+      display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+    }
+    .outliner-action-btn:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); }
+    .outliner-action-btn.danger:hover { background: #fde8ec; border-color: var(--pink); color: var(--pink); }
+
+    .tag-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; align-items: center; }
+    .tag-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      background: #eef5f1; color: #2c7a51; border: 1px solid #d4eadf;
+      padding: 4px 11px; border-radius: 14px; font-size: 14px; font-weight: 600;
+      cursor: pointer;
+    }
+    .tag-pill:hover { background: #d8f0e3; }
+    .tag-pill .hash { opacity: 0.6; }
+    .inline-tag-input {
+      border: 1px dashed var(--border); border-radius: 14px; padding: 4px 11px;
+      font-size: 13px; outline: none; background: transparent; width: 140px;
+    }
+    .inline-tag-input:focus { border-color: var(--accent); background: #fff; width: 190px; }
+
+    /* Tag Suggestion Popup */
+    .tag-suggest-popup {
+      position: fixed; z-index: 500; background: #fff;
+      border: 1px solid var(--border); border-radius: 12px;
+      box-shadow: 0 10px 28px rgba(20,40,30,0.16);
+      max-height: 220px; overflow-y: auto; padding: 6px;
+      display: none; min-width: 190px; max-width: 300px;
+    }
+    .tag-suggest-popup.open { display: block; }
+    .tag-suggest-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 7px 10px; border-radius: 8px; cursor: pointer;
+      font-size: 14px; font-weight: 600; color: var(--text);
+    }
+    .tag-suggest-item:hover, .tag-suggest-item.active {
+      background: var(--accent-soft); color: var(--accent-dark);
+    }
+    .tag-suggest-item .s-count {
+      font-size: 12px; color: var(--muted); font-weight: 500;
+      background: #eef2ef; border-radius: 10px; padding: 1px 7px;
+    }
+    .tag-suggest-item:hover .s-count { background: #d8f0e3; color: var(--accent-dark); }
+    .tag-suggest-new {
+      font-size: 12px; color: var(--muted); padding: 6px 10px; border-top: 1px solid #f0f4f1;
+      margin-top: 4px;
+    }
+
+    .tags-cloud { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+    .tag-manager-pill {
+      display: inline-flex; align-items: center; gap: 9px;
+      background: #fff; border: 1px solid var(--border);
+      padding: 8px 14px; border-radius: 22px; font-size: 15px; font-weight: 600;
+    }
+    .tag-manager-pill.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-dark); }
+    .tag-manager-pill .count { background: #eef2ef; color: var(--muted); border-radius: 10px; padding: 2px 7px; font-size: 13px; }
+    .tag-manager-pill button { border: none; background: none; cursor: pointer; color: var(--muted); font-size: 15px; padding: 2px 4px; border-radius: 6px; }
+    .tag-manager-pill button:hover { color: var(--pink); }
+    .tag-manager-pill .tag-print-btn:hover { color: var(--accent-dark); background: var(--accent-soft); }
+
+    .fab-container { position: fixed; bottom: 28px; right: 28px; display: flex; flex-direction: column; gap: 12px; z-index: 20; }
+    .fab {
+      width: 60px; height: 60px; border-radius: 16px; background: var(--accent);
+      color: white; border: none; font-size: 30px; cursor: pointer;
+      box-shadow: 0 4px 14px rgba(56, 178, 109, 0.4);
+      display: flex; align-items: center; justify-content: center; transition: transform 0.1s;
+    }
+    .fab:hover { transform: scale(1.05); background: var(--accent-dark); }
+    .fab.secondary { background: var(--accent-dark); font-size: 22px; }
+
+    /* ===== FOCUS EDITOR OVERLAY ===== */
+    .editor-view {
+      position: fixed; inset: 0; background: #f8fbf9; z-index: 100;
+      display: none; flex-direction: row;
+    }
+    .editor-view.active { display: flex; }
+
+    .editor-rail {
+      width: 62px; background: var(--rail); display: flex; flex-direction: column;
+      align-items: center; padding-top: 24px; gap: 16px; flex-shrink: 0;
+    }
+    .rail-btn {
+      width: 40px; height: 40px; border-radius: 50%; background: #fff; color: #222;
+      border: none; font-size: 19px; cursor: pointer; display: flex;
+      align-items: center; justify-content: center; transition: transform 0.1s;
+    }
+    .rail-btn:hover { transform: scale(1.08); background: var(--accent-soft); }
+
+    .editor-canvas { flex: 1; padding: 32px 56px; overflow-y: auto; display: flex; flex-direction: column; }
+    .editor-topbar { display: flex; justify-content: flex-end; align-items: center; gap: 16px; margin-bottom: 26px; }
+    .btn-discard {
+      background: none; border: none; color: var(--accent-dark); font-weight: 600;
+      font-size: 17px; cursor: pointer; padding: 9px 14px; border-radius: 9px;
+    }
+    .btn-discard:hover { background: #e6f4ec; }
+    .btn-done {
+      background: var(--accent); color: white; border: none; font-weight: 700;
+      font-size: 17px; padding: 12px 26px; border-radius: 22px; cursor: pointer;
+    }
+    .btn-done:hover { background: var(--accent-dark); }
+
+    .editor-date-row { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+    .editor-date-text { font-size: 32px; font-weight: 800; color: #1f2d27; }
+    .editor-date-text .day-num { color: var(--accent); }
+    .date-edit-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      border: 1px solid var(--border); background: #fff; border-radius: 10px; padding: 3px 8px;
+    }
+    .date-edit-pill button { border: none; background: none; cursor: pointer; font-size: 15px; color: var(--muted); }
+    .date-edit-pill input[type="date"] {
+      border: none; outline: none; font-size: 14px; color: var(--muted); width: 16px; opacity: 0; cursor: pointer;
+    }
+    .date-edit-pill:hover input[type="date"] { opacity: 1; width: 125px; }
+
+    .editor-meta-row { display: flex; align-items: center; gap: 20px; font-size: 15px; color: var(--muted); margin-bottom: 22px; }
+    .editor-day-time span { color: var(--accent-dark); font-weight: 600; }
+    .saved-at { font-size: 15px; color: #a3b1aa; }
+
+    .editor-title-input {
+      border: none; background: transparent; outline: none; font-size: 24px;
+      font-weight: 600; color: var(--text); margin-bottom: 14px; width: 100%; max-width: 800px;
+    }
+    .editor-title-input::placeholder { color: #9aa8a0; }
+
+    .editor-tags-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 20px; max-width: 800px; }
+    .editor-tags-row input {
+      border: 1px solid var(--border); border-radius: 18px; padding: 7px 14px;
+      font-size: 15px; outline: none; background: #fff; min-width: 220px;
+    }
+    .editor-tags-row input:focus { border-color: var(--accent); }
+    .editor-tag-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      background: var(--accent-soft); color: var(--accent-dark);
+      padding: 4px 12px; border-radius: 16px; font-size: 14px; font-weight: 600;
+    }
+    .editor-tag-chip button { border: none; background: none; cursor: pointer; color: var(--accent-dark); font-weight: 700; padding: 0 2px; font-size: 16px; }
+
+    .outliner-container { display: flex; flex-direction: column; gap: 4px; max-width: 800px; margin-top: 10px; position: relative; }
+    .outliner-hint {
+      font-size: 14px; color: var(--muted); margin-bottom: 12px;
+      background: #eef5f1; padding: 9px 14px; border-radius: 10px; display: inline-block; line-height: 1.45;
+    }
+    .outliner-row {
+      display: flex; align-items: flex-start; gap: 6px;
+      padding: 6px 8px; border-radius: 9px; position: relative;
+      transition: background 0.12s;
+    }
+    .outliner-row:hover { background: #eef5f1; }
+    .outliner-row:focus-within { background: #e6f4ec; }
+    .outliner-bullet {
+      color: var(--accent-dark); font-weight: 800; font-size: 19px;
+      width: 15px; text-align: center; flex-shrink: 0; padding-top: 2px; user-select: none;
+    }
+    .outliner-bullet.paragraph { opacity: 0; }
+    .outliner-input {
+      flex: 1; border: none; background: transparent; outline: none;
+      font-size: 19px; line-height: 1.6; color: var(--text);
+      font-family: inherit; resize: none; overflow: hidden;
+      min-height: 30px; padding-top: 2px;
+    }
+    .outliner-input::placeholder { color: #9aa8a0; font-style: italic; }
+
+    .toast {
+      position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
+      background: #1f2d27; color: #fff; padding: 12px 22px; border-radius: 12px;
+      font-size: 15px; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 450;
+    }
+    .toast.show { opacity: 1; }
+
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+      display: none; align-items: center; justify-content: center; z-index: 250;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      background: #fff; border-radius: 18px; padding: 28px; width: 480px;
+      max-width: 92vw; box-shadow: 0 12px 40px rgba(0,0,0,0.2);
+    }
+    .modal-box h3 { margin-bottom: 12px; font-size: 22px; }
+    .modal-box p { font-size: 16px; color: var(--muted); margin-bottom: 20px; line-height: 1.5; }
+    .modal-actions { display: flex; flex-direction: column; gap: 12px; }
+    .modal-btn {
+      border: 1px solid var(--border); background: #f9fbf9; border-radius: 12px;
+      padding: 13px 16px; font-size: 16px; font-weight: 600; cursor: pointer; text-align: left;
+    }
+    .modal-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+    .modal-btn.danger:hover { background: #fde8ec; border-color: var(--pink); color: var(--pink); }
+    .modal-cancel {
+      margin-top: 8px; border: none; background: none; color: var(--muted);
+      cursor: pointer; font-size: 15px; padding: 8px; text-align: center; width: 100%;
+    }
+
+    /* ===== PRINT / PREVIEW POPOUT ===== */
+    .print-backdrop {
+      position: fixed; inset: 0; background: rgba(15, 25, 20, 0.55);
+      display: none; align-items: center; justify-content: center; z-index: 260;
+      padding: 20px;
+    }
+    .print-backdrop.open { display: flex; }
+
+    .print-window {
+      background: #fff; width: 900px; max-width: 96vw; height: 88vh;
+      border-radius: 18px; box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+
+    .print-toolbar {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      padding: 16px 22px; border-bottom: 1px solid var(--border);
+      background: #fafcfb;
+    }
+    .print-tabs { display: inline-flex; background: #eef2ef; border-radius: 10px; padding: 4px; gap: 4px; }
+    .print-tab {
+      border: none; background: transparent; padding: 7px 15px; border-radius: 8px;
+      font-size: 15px; font-weight: 600; cursor: pointer; color: var(--muted);
+    }
+    .print-tab.active { background: #fff; color: var(--accent-dark); box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+
+    .print-tag-select {
+      display: none; border: 1px solid var(--border); border-radius: 9px;
+      padding: 7px 12px; font-size: 15px; font-weight: 600; color: var(--accent-dark);
+      background: #fff; outline: none; cursor: pointer; max-width: 200px;
+    }
+    .print-tag-select.visible { display: inline-block; }
+
+    .print-range-label { font-size: 15px; color: var(--muted); font-weight: 600; margin-left: 4px; }
+    .print-actions { margin-left: auto; display: flex; gap: 8px; }
+    .print-btn {
+      border: 1px solid var(--border); background: #fff; padding: 8px 14px;
+      border-radius: 9px; font-size: 15px; font-weight: 600; cursor: pointer; color: var(--text);
+    }
+    .print-btn:hover { background: #f0f4f1; }
+    .print-btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .print-btn.primary:hover { background: var(--accent-dark); }
+
+    .print-paper {
+      flex: 1; overflow-y: auto; padding: 36px 48px; background: #fff; color: #1f2d27;
+    }
+    .print-doc-title { font-size: 26px; font-weight: 800; margin-bottom: 4px; color: #1f2d27; }
+    .print-doc-sub {
+      font-size: 14px; color: #8fa39b; margin-bottom: 26px;
+      border-bottom: 1px solid #e8efea; padding-bottom: 14px;
+    }
+    .print-day-section { margin-bottom: 28px; }
+    .print-day-heading {
+      font-size: 19px; font-weight: 800; color: var(--accent-dark);
+      margin-bottom: 12px; padding-bottom: 6px; border-bottom: 2px solid var(--accent-soft);
+    }
+    .print-entry {
+      margin-bottom: 18px; padding: 14px 16px; border: 1px solid #e6ece8;
+      border-radius: 12px; background: #fcfefd;
+    }
+    .print-entry-meta {
+      font-size: 13px; font-weight: 700; color: var(--accent-dark);
+      margin-bottom: 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    }
+    .print-entry-title { font-size: 18px; font-weight: 700; margin-bottom: 8px; }
+    .print-entry-tags { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+    .print-tag {
+      font-size: 12px; font-weight: 600; color: #2c7a51;
+      background: #eef5f1; border: 1px solid #d4eadf;
+      padding: 2px 9px; border-radius: 12px;
+    }
+    .print-blocks { display: flex; flex-direction: column; gap: 3px; }
+    .print-block-row {
+      display: flex; align-items: baseline; gap: 7px;
+      font-size: 15px; line-height: 1.55; color: #2c3e50;
+    }
+    .print-block-bullet { color: var(--accent); font-weight: 800; }
+    .print-empty { color: #8fa39b; font-style: italic; font-size: 15px; padding: 10px 0; }
+
+    @media print {
+      body * { visibility: hidden !important; }
+      #printBackdrop, #printBackdrop * { visibility: visible !important; }
+      #printBackdrop {
+        position: absolute !important; inset: 0 !important;
+        background: #fff !important; padding: 0 !important;
+        display: block !important;
+      }
+      .print-window {
+        width: 100% !important; max-width: 100% !important; height: auto !important;
+        box-shadow: none !important; border-radius: 0 !important;
+      }
+      .print-toolbar { display: none !important; }
+      .print-paper { padding: 0 !important; overflow: visible !important; }
+      .print-entry { break-inside: avoid; }
+      .print-day-section { break-inside: avoid-page; }
+    }
+
+    /* ===== CLOUD: header chip + sync status ===== */
+    header { flex-wrap: wrap; }
+    .header-actions { flex-wrap: wrap; justify-content: flex-end; }
+    .sync-status { font-size: 13px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+    .user-chip { display: flex; align-items: center; gap: 6px; }
+    .user-chip img { width: 28px; height: 28px; border-radius: 50%; border: 1.5px solid var(--border); object-fit: cover; }
+    .user-chip .user-name { font-size: 14px; font-weight: 600; color: var(--text); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .btn.primary-ish { color: var(--accent-dark); border-color: var(--accent); font-weight: 700; }
+    .btn.connected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); }
+    .entry-actions button.cal-btn:hover { color: var(--accent-dark); background: var(--accent-soft); }
+    .btn-cal-editor {
+      background: #fff; border: 1px solid var(--border); color: var(--accent-dark); font-weight: 600;
+      font-size: 16px; cursor: pointer; padding: 9px 14px; border-radius: 9px;
+    }
+    .btn-cal-editor:hover { background: var(--accent-soft); border-color: var(--accent); }
+
+    /* ===== CLOUD: Send-to-Calendar dialog ===== */
+    .cs-backdrop { position: fixed; inset: 0; background: rgba(15,25,20,0.5); display: none; align-items: center; justify-content: center; z-index: 300; padding: 16px; }
+    .cs-backdrop.open { display: flex; }
+    .cs-box { background: #fff; border-radius: 18px; padding: 22px; width: 400px; max-width: 100%; max-height: 92vh; overflow-y: auto; box-shadow: 0 16px 44px rgba(0,0,0,0.25); text-align: left; }
+    .cs-title { font-weight: 700; font-size: 20px; margin-bottom: 6px; }
+    .cs-note { font-size: 14px; color: var(--muted); margin-bottom: 8px; max-height: 70px; overflow-y: auto; white-space: pre-wrap; }
+    .cs-section { border-top: 1px solid #eef2ef; padding: 10px 0 4px; margin-top: 8px; }
+    .cs-label { font-size: 12px; font-weight: 700; color: var(--accent-dark); text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 6px; }
+    .cs-radio { display: flex; gap: 6px; align-items: flex-start; font-size: 14px; color: var(--text); margin: 0 0 6px; cursor: pointer; }
+    .cs-radio input { margin-top: 4px; }
+    .cs-link { background: none; border: none; font-family: inherit; font-size: 14px; font-weight: 600; color: var(--accent-dark); cursor: pointer; padding: 2px 0; }
+    .cs-link:hover { text-decoration: underline; }
+    .cs-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+    .cs-chip { background: var(--accent-soft); border: 1px solid #cdebd9; color: var(--accent-dark); font-family: inherit; font-size: 14px; font-weight: 600; padding: 4px 12px; border-radius: 999px; cursor: pointer; }
+    .cs-chip:hover, .cs-chip.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .cs-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+    .cs-row label { font-size: 14px; color: var(--muted); }
+    .cs-row input[type="date"], .cs-row input[type="time"], .cs-row select { padding: 8px 10px; border-radius: 10px; border: 1.5px solid var(--border); font-family: inherit; font-size: 15px; color: var(--text); background: #fff; }
+    .cs-row input:disabled, .cs-row select:disabled { opacity: 0.45; }
+    .cs-summary { font-size: 14px; color: #166534; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 8px 10px; margin: 4px 0 10px; }
+    .cs-btn { display: block; width: 100%; text-align: center; background: #f9fbf9; border: 1px solid var(--border); border-radius: 12px; padding: 11px 14px; font-size: 16px; font-weight: 600; font-family: inherit; color: var(--text); cursor: pointer; margin-bottom: 6px; }
+    .cs-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+    .cs-btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 700; }
+    .cs-btn.primary:hover { background: var(--accent-dark); }
+    .cs-cancel { display: block; width: 100%; background: none; border: none; color: var(--muted); font-size: 15px; font-family: inherit; cursor: pointer; padding: 8px; }
+  </style>
+</head>
+<body>
+
+  <!-- Top Header -->
+  <header id="appHeader">
+    <div class="logo" id="logoBtn">DAYBOOK</div>
+    <div class="today-badge" id="todayBadge">today</div>
+    <div class="search-bar">
+      <input type="text" id="searchInput" placeholder="🔍 Search entries, blocks, tags, and moments">
+    </div>
+    <div class="header-actions">
+      <span class="sync-status" id="syncStatus">☁️ Not signed in</span>
+      <button class="btn primary-ish" id="googleSignInBtn" title="Sign in with Google to sync across devices">🔑 Sign in</button>
+      <div class="user-chip" id="userProfile" style="display:none;">
+        <img id="userAvatar" src="" alt="avatar">
+        <span class="user-name" id="userName"></span>
+        <button class="btn" id="signOutBtn" title="Sign out">Sign out</button>
+      </div>
+      <button class="btn" id="gcalConnectBtn" title="Connect Google Calendar">📅 Connect</button>
+      <button class="btn" id="throwbackBtn">Throwback</button>
+      <button class="btn" id="sortBtn">Latest ▼</button>
+      <button class="btn" id="printBtn" title="Preview Day / Week / Month / Tag & Print PDF">🖨️ Print</button>
+      <button class="btn" id="exportBtn" title="Export JSON backup">⬇ Export</button>
+      <button class="btn" id="importBtn" title="Import JSON backup">⬆ Import</button>
+    </div>
+  </header>
+
+  <!-- Main App Layout -->
+  <div class="main-layout" id="mainLayout">
+    <aside>
+      <div class="nav-grid">
+        <div class="nav-item active" data-view="home">🏠<span>Home</span></div>
+        <div class="nav-item" data-view="tags">🏷️<span>Tags</span></div>
+        <div class="nav-item" data-view="drafts">📥<span>Drafts</span></div>
+        <div class="nav-item" data-view="entries">📖<span>Entries</span></div>
+      </div>
+
+      <div class="calendar-card">
+        <div class="calendar-header">
+          <div class="calendar-title" id="calMonthYear">December 2026</div>
+          <button class="cal-icon-btn" id="calPickerBtn" title="Pick Month / Year">📅</button>
+        </div>
+
+        <div class="month-picker-popover" id="monthPickerPopover">
+          <div class="picker-year-row">
+            <button id="pickerPrevYear">‹</button>
+            <span id="pickerYearLabel">2026</span>
+            <button id="pickerNextYear">›</button>
+          </div>
+          <div class="picker-months-grid" id="pickerMonthsGrid"></div>
+        </div>
+
+        <div class="selected-date">
+          <div class="dot"></div>
+          <span id="selectedDateText">Selected: Sat, Dec 19</span>
+        </div>
+        <div class="cal-controls">
+          <button id="prevMonth" title="Previous Month">‹</button>
+          <button id="nextMonth" title="Next Month">›</button>
+        </div>
+        <div class="calendar-grid" id="calendarGrid"></div>
+      </div>
+    </aside>
+
+    <main>
+      <div class="feed-container" id="feedContainer"></div>
+    </main>
+  </div>
+
+  <!-- Hover Preview Popover -->
+  <div class="day-hover-popover" id="dayHoverPopover"></div>
+
+  <!-- Tag Suggestion Popup -->
+  <div class="tag-suggest-popup" id="tagSuggestPopup"></div>
+
+  <div class="fab-container" id="fabContainer">
+    <button class="fab" id="addEntryBtn" title="New Entry Inline">+</button>
+    <button class="fab secondary" id="promptFabBtn" title="Quick Prompt Inline">💬</button>
+  </div>
+
+  <!-- ===== FOCUS EDITOR OVERLAY ===== -->
+  <div class="editor-view" id="editorView">
+    <div class="editor-rail">
+      <button class="rail-btn" id="railImageBtn" title="Add Image">🖼️</button>
+      <button class="rail-btn" id="railPromptBtn" title="Insert Prompt / Template">📋</button>
+    </div>
+
+    <div class="editor-canvas">
+      <div class="editor-topbar">
+        <button class="btn-cal-editor" id="calEditorBtn" title="Send this entry to Google Calendar">📅 Calendar</button>
+        <button class="btn-discard" id="discardBtn">Discard</button>
+        <button class="btn-done" id="doneBtn">Done</button>
+      </div>
+
+      <div class="editor-date-row">
+        <div class="editor-date-text" id="editorDateText"><span class="day-num">19</span> December 2026</div>
+        <div class="date-edit-pill">
+          <button title="Edit Date">✎</button>
+          <input type="date" id="editorDatePicker" title="Change date">
+        </div>
+        <div class="saved-at" id="savedAtText">Saved at: Dec 19, 2026, 03:01 PM</div>
+      </div>
+
+      <div class="editor-meta-row">
+        <div class="editor-day-time" id="editorDayTime">Saturday, <span>03:01 PM</span></div>
+      </div>
+
+      <input type="text" class="editor-title-input" id="editorTitleInput" placeholder="Title...">
+
+      <div class="editor-tags-row" id="editorTagsRow">
+        <div id="editorTagChips" style="display:flex; gap:8px; flex-wrap:wrap;"></div>
+        <input type="text" id="editorTagInput" placeholder="+ Add tag (type or pick below)">
+      </div>
+
+      <div class="outliner-hint">
+        Focus Editor: Hover a block and click <b>☰</b> for actions · <b>Enter</b> new block · <b>Tab</b> indent · <b>Shift+Tab</b> outdent · <b>▸/▾</b> collapse subitems
+      </div>
+      <div class="outliner-container" id="outlinerContainer"></div>
+    </div>
+  </div>
+
+  <!-- ===== PRINT / PREVIEW POPOUT ===== -->
+  <div class="print-backdrop" id="printBackdrop">
+    <div class="print-window">
+      <div class="print-toolbar">
+        <div class="print-tabs">
+          <button class="print-tab active" data-range="day">Day</button>
+          <button class="print-tab" data-range="week">Week</button>
+          <button class="print-tab" data-range="month">Month</button>
+          <button class="print-tab" data-range="tag">🏷️ Tag</button>
+        </div>
+        <select class="print-tag-select" id="printTagSelect" title="Select tag"></select>
+        <div class="print-range-label" id="printRangeLabel"></div>
+        <div class="print-actions">
+          <button class="print-btn" id="copyPrintTextBtn">📋 Copy Text</button>
+          <button class="print-btn primary" id="doPrintPdfBtn">🖨️ Print / Save PDF</button>
+          <button class="print-btn" id="closePrintBtn">✕ Close</button>
+        </div>
+      </div>
+      <div class="print-paper" id="printPaper"></div>
+    </div>
+  </div>
+
+  <!-- Import Modal -->
+  <div class="modal-backdrop" id="importModal">
+    <div class="modal-box">
+      <h3>Import Backup File</h3>
+      <p id="importSummary">Choose how to import this file:</p>
+      <div class="modal-actions">
+        <button class="modal-btn" id="importMergeBtn">
+          🔀 Integrate / Merge
+          <div style="font-size:14px; font-weight:400; color:var(--muted); margin-top:4px;">Keep current entries and add imported ones (skips duplicate IDs)</div>
+        </button>
+        <button class="modal-btn danger" id="importReplaceBtn">
+          🔄 Replace All
+          <div style="font-size:14px; font-weight:400; color:var(--muted); margin-top:4px;">Erase current Daybook data and load only the imported file</div>
+        </button>
+        <button class="modal-cancel" id="importCancelBtn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Send-to-Calendar dialog -->
+  <div class="cs-backdrop" id="calSendBackdrop">
+    <div class="cs-box">
+      <div class="cs-title">📅 Send to Calendar</div>
+      <div class="cs-note" id="calSendNote"></div>
+      <div id="calSendBody"></div>
+    </div>
+  </div>
+
+  <input type="file" id="importFileInput" accept=".json,application/json" style="display:none;">
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const STORAGE_KEY = 'daybook_inline_v12';
+
+    function formatDateStr(y, m, d) {
+      return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+
+    function makeId() {
+      return 'b_' + Math.random().toString(36).slice(2, 9) + '_' + Date.now().toString(36);
+    }
+
+    function textToBlocks(text) {
+      if (!text || !text.trim()) return [ { id: makeId(), text: '', indent: 0, bullet: true, collapsed: false } ];
+      return text.split('\n').map(line => ({
+        id: makeId(), text: line, indent: 0, bullet: true, collapsed: false
+      }));
+    }
+
+    function normalizeEntry(e) {
+      let blocks = Array.isArray(e.blocks) && e.blocks.length
+        ? e.blocks.map(b => ({
+            id: b.id || makeId(),
+            text: String(b.text ?? ''),
+            indent: Math.max(0, Number(b.indent) || 0),
+            bullet: b.bullet !== false,
+            collapsed: !!b.collapsed
+          }))
+        : textToBlocks(e.text || '');
+
+      return {
+        id: e.id || Date.now() + Math.floor(Math.random() * 1000),
+        date: e.date || formatDateStr(new Date().getFullYear(), new Date().getMonth(), new Date().getDate()),
+        time: e.time || '12:00 PM',
+        title: e.title || '',
+        tags: Array.isArray(e.tags) ? e.tags.map(t => String(t).replace(/^#/, '').toLowerCase()) : [],
+        blocks,
+        savedAt: e.savedAt || 'Saved',
+        updatedAt: Number(e.updatedAt) || 0
+      };
+    }
+
+    const SEEDED_DEFAULTS = !localStorage.getItem(STORAGE_KEY);
+    let entries = (JSON.parse(localStorage.getItem(STORAGE_KEY)) || [
+      {
+        id: 1,
+        date: '2026-12-19',
+        time: '03:01 PM',
+        title: 'Daily Outline',
+        tags: ['daily'],
+        blocks: [
+          { id: 'b1', text: 'Morning check-in', indent: 0, bullet: true, collapsed: false },
+          { id: 'b1a', text: 'Energy level: 7/10', indent: 1, bullet: true, collapsed: false },
+          { id: 'b1b', text: 'Slept 7.5 hours', indent: 1, bullet: true, collapsed: false },
+          { id: 'b2', text: 'Afternoon tasks', indent: 0, bullet: true, collapsed: false },
+          { id: 'b2a', text: 'Review project notes', indent: 1, bullet: true, collapsed: false },
+          { id: 'b2b', text: 'Go for a short walk', indent: 1, bullet: true, collapsed: false }
+        ],
+        savedAt: 'Dec 19, 2026, 03:01 PM'
+      },
+      {
+        id: 2,
+        date: '2026-04-09',
+        time: '02:19 PM',
+        title: 'Afternoon nap',
+        tags: ['health', 'rest'],
+        blocks: [
+          { id: 'b3', text: '睡了30分鐘的腳午覺', indent: 0, bullet: true, collapsed: false },
+          { id: 'b4', text: '有感覺體力體回來，好像又可以做事情了', indent: 0, bullet: true, collapsed: false },
+          { id: 'b5', text: '用深呼吸有幫忙', indent: 1, bullet: true, collapsed: false }
+        ],
+        savedAt: 'Apr 9, 2026, 02:19 PM'
+      }
+    ]).map(normalizeEntry);
+
+    let selectedDate = '2026-12-19';
+    let currentYear = 2026;
+    let currentMonth = 11;
+    let pickerYear = 2026;
+    let searchQuery = '';
+    let sortDesc = true;
+    let activeView = 'home';
+    let activeTagFilter = null;
+
+    let editingEntryId = null;
+    let editorDate = selectedDate;
+    let editorTags = [];
+    let editorBlocks = [];
+    let autoSaveTimer = null;
+    let pendingImportData = null;
+    let openMenuBlockId = null;
+    let inlineOpenMenuBlockId = null;
+
+    let printRange = 'day';
+    let printTagSelection = '';
+
+    let hoverPopoverTimer = null;
+
+    function saveEntries() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+      try { scheduleCloudPush(); } catch (e) { /* cloud not ready yet */ }
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 2300);
+    }
+
+    function getDisplayDate(dateStr) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dateObj = new Date(y, m - 1, d);
+      return dateObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    }
+
+    function getLongDateParts(dateStr) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dateObj = new Date(y, m - 1, d);
+      return {
+        day: d,
+        monthName: dateObj.toLocaleDateString('en-US', { month: 'long' }),
+        year: y,
+        weekday: dateObj.toLocaleDateString('en-US', { weekday: 'long' })
+      };
+    }
+
+    function formatTimeNow() {
+      return new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function formatSavedAtNow() {
+      const now = new Date();
+      const datePart = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      const timePart = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      return `Saved at: ${datePart}, ${timePart}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+
+    function entryHasContent(e) {
+      return !!(e.title?.trim() || (e.tags && e.tags.length) ||
+        (e.blocks && e.blocks.some(b => b.text.trim())));
+    }
+
+    function getBlocksPlainText(blocks) {
+      if (!blocks) return '';
+      return blocks.map(b => ('  '.repeat(b.indent || 0)) + (b.bullet ? '• ' : '') + b.text).join('\n');
+    }
+
+    function hasChild(blocks, index) {
+      return index < blocks.length - 1 && (blocks[index + 1].indent || 0) > (blocks[index].indent || 0);
+    }
+
+    function countDescendants(blocks, index) {
+      const baseIndent = blocks[index].indent || 0;
+      let count = 0;
+      for (let i = index + 1; i < blocks.length; i++) {
+        if ((blocks[i].indent || 0) > baseIndent) count++;
+        else break;
+      }
+      return count;
+    }
+
+    function getEntriesForDate(dateStr) {
+      return entries.filter(e => e.date === dateStr && entryHasContent(e));
+    }
+
+    // --- Tag Helpers ---
+    function getAllTagsWithCounts() {
+      const map = {};
+      entries.forEach(e => (e.tags || []).forEach(t => { map[t] = (map[t] || 0) + 1; }));
+      return Object.entries(map).sort((a, b) => b[1] - a[1]);
+    }
+
+    function renderTagPillsHtml(tags) {
+      if (!tags || tags.length === 0) return '';
+      return tags.map(t =>
+        `<span class="tag-pill" data-tag="${escapeHtml(t)}"><span class="hash">#</span>${escapeHtml(t)}</span>`
+      ).join('');
+    }
+
+    // ===== TAG SUGGESTION POPUP =====
+    let tagSuggestContext = null; // { inputEl, currentTagsGetter, onPickTag }
+
+    function showTagSuggestions(inputEl, existingSelectedTags, onPickTag) {
+      const popup = document.getElementById('tagSuggestPopup');
+      tagSuggestContext = { inputEl, existingSelectedTags, onPickTag };
+      renderTagSuggestions();
+      const rect = inputEl.getBoundingClientRect();
+      popup.classList.add('open');
+      const popRect = popup.getBoundingClientRect();
+      let left = rect.left;
+      let top = rect.bottom + 6;
+      if (left + popRect.width > window.innerWidth - 10) left = window.innerWidth - popRect.width - 10;
+      if (left < 10) left = 10;
+      if (top + popRect.height > window.innerHeight - 10) top = rect.top - popRect.height - 6;
+      if (top < 10) top = 10;
+      popup.style.left = `${left}px`;
+      popup.style.top = `${top}px`;
+    }
+
+    function hideTagSuggestions() {
+      document.getElementById('tagSuggestPopup').classList.remove('open');
+      tagSuggestContext = null;
+    }
+
+    function renderTagSuggestions() {
+      if (!tagSuggestContext) return;
+      const popup = document.getElementById('tagSuggestPopup');
+      const query = tagSuggestContext.inputEl.value.trim().replace(/^#/, '').toLowerCase();
+      const already = new Set(tagSuggestContext.existingSelectedTags.map(t => t.toLowerCase()));
+
+      const allTags = getAllTagsWithCounts().filter(([tag]) => !already.has(tag.toLowerCase()));
+      const matches = query
+        ? allTags.filter(([tag]) => tag.toLowerCase().includes(query))
+        : allTags;
+
+      popup.innerHTML = '';
+
+      if (matches.length === 0) {
+        if (query) {
+          const empty = document.createElement('div');
+          empty.className = 'tag-suggest-new';
+          empty.innerHTML = `Press <b>Enter</b> to create new tag <b>#${escapeHtml(query)}</b>`;
+          popup.appendChild(empty);
+        } else {
+          const empty = document.createElement('div');
+          empty.className = 'tag-suggest-new';
+          empty.textContent = 'No existing tags yet — type to create one.';
+          popup.appendChild(empty);
+        }
+        return;
+      }
+
+      matches.slice(0, 12).forEach(([tag, count]) => {
+        const item = document.createElement('div');
+        item.className = 'tag-suggest-item';
+        item.innerHTML = `<span># ${escapeHtml(tag)}</span><span class="s-count">${count}</span>`;
+        item.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          if (tagSuggestContext) tagSuggestContext.onPickTag(tag);
+        });
+        popup.appendChild(item);
+      });
+
+      if (query && !matches.some(([tag]) => tag.toLowerCase() === query)) {
+        const newHint = document.createElement('div');
+        newHint.className = 'tag-suggest-new';
+        newHint.innerHTML = `Press <b>Enter</b> to create new tag <b>#${escapeHtml(query)}</b>`;
+        popup.appendChild(newHint);
+      }
+    }
+
+    function bindTagInputAutocomplete(inputEl, getSelectedTags, onAddTag) {
+      inputEl.addEventListener('focus', () => {
+        showTagSuggestions(inputEl, getSelectedTags(), (tag) => {
+          onAddTag(tag);
+          inputEl.value = '';
+          if (tagSuggestContext) renderTagSuggestions();
+          inputEl.focus();
+        });
+      });
+      inputEl.addEventListener('input', () => {
+        if (!tagSuggestContext || tagSuggestContext.inputEl !== inputEl) {
+          showTagSuggestions(inputEl, getSelectedTags(), (tag) => {
+            onAddTag(tag);
+            inputEl.value = '';
+            if (tagSuggestContext) renderTagSuggestions();
+            inputEl.focus();
+          });
+        } else {
+          renderTagSuggestions();
+        }
+      });
+      inputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') hideTagSuggestions();
+      });
+      inputEl.addEventListener('blur', () => {
+        setTimeout(() => {
+          if (tagSuggestContext && tagSuggestContext.inputEl === inputEl) hideTagSuggestions();
+        }, 120);
+      });
+    }
+
+    // --- Calendar ---
+    const monthShort = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    const monthFull = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+
+    function renderCalendar() {
+      document.getElementById('calMonthYear').textContent = `${monthFull[currentMonth]} ${currentYear}`;
+      document.getElementById('selectedDateText').textContent = `Selected: ${getDisplayDate(selectedDate)}`;
+
+      const grid = document.getElementById('calendarGrid');
+      grid.innerHTML = `<div class="cal-day-name">SU</div><div class="cal-day-name">MO</div><div class="cal-day-name">TU</div><div class="cal-day-name">WE</div><div class="cal-day-name">TH</div><div class="cal-day-name">FR</div><div class="cal-day-name">SA</div>`;
+
+      const firstDay = new Date(currentYear, currentMonth, 1).getDay();
+      const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+
+      for (let i = 0; i < firstDay; i++) grid.appendChild(document.createElement('div'));
+
+      for (let day = 1; day <= daysInMonth; day++) {
+        const dateStr = formatDateStr(currentYear, currentMonth, day);
+        const cell = document.createElement('div');
+        cell.className = 'cal-day';
+        cell.dataset.date = dateStr;
+
+        const dayEntries = getEntriesForDate(dateStr);
+        if (dayEntries.length > 0) cell.classList.add('has-entry');
+        if (dateStr === selectedDate) cell.classList.add('selected');
+
+        const numSpan = document.createElement('span');
+        numSpan.textContent = day;
+        cell.appendChild(numSpan);
+
+        if (dayEntries.length > 0) {
+          const badge = document.createElement('span');
+          badge.className = 'cal-count-badge';
+          badge.textContent = dayEntries.length > 99 ? '99+' : dayEntries.length;
+          cell.appendChild(badge);
+        }
+
+        cell.addEventListener('click', () => {
+          selectedDate = dateStr;
+          if (activeView === 'home') activeTagFilter = null;
+          renderCalendar();
+          renderFeed();
+          hideDayHoverPopover();
+        });
+
+        cell.addEventListener('mouseenter', () => {
+          clearTimeout(hoverPopoverTimer);
+          hoverPopoverTimer = setTimeout(() => {
+            showDayHoverPopover(dateStr, cell);
+          }, 180);
+        });
+        cell.addEventListener('mouseleave', () => {
+          clearTimeout(hoverPopoverTimer);
+          hoverPopoverTimer = setTimeout(() => {
+            hideDayHoverPopover();
+          }, 220);
+        });
+
+        grid.appendChild(cell);
+      }
+    }
+
+    function showDayHoverPopover(dateStr, anchorEl) {
+      const pop = document.getElementById('dayHoverPopover');
+      const dayObj = new Date(dateStr + 'T00:00:00');
+      const heading = dayObj.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+      const dayEntries = getEntriesForDate(dateStr);
+
+      let html = `<div class="dhp-heading">${heading}${dayEntries.length ? ` · ${dayEntries.length} note${dayEntries.length > 1 ? 's' : ''}` : ''}</div>`;
+
+      if (dayEntries.length === 0) {
+        html += `<div class="dhp-empty">No entries on this day.<br>Click to select and add one.</div>`;
+      } else {
+        dayEntries.sort((a, b) => a.id - b.id).forEach(entry => {
+          html += `<div class="dhp-entry">`;
+          html += `<div class="dhp-time">🕒 ${escapeHtml(entry.time || '')}</div>`;
+          if (entry.title) html += `<div class="dhp-title">${escapeHtml(entry.title)}</div>`;
+
+          const blocks = entry.blocks || [];
+          const visibleBlocks = blocks.filter(b => b.text.trim()).slice(0, 6);
+          if (visibleBlocks.length) {
+            html += `<div class="dhp-lines">`;
+            visibleBlocks.forEach(b => {
+              html += `<div class="dhp-line" style="padding-left:${(b.indent || 0) * 14}px">
+                ${b.bullet !== false ? '<span class="dhp-bullet">•</span>' : ''}
+                <span>${escapeHtml(b.text.length > 90 ? b.text.slice(0, 90) + '…' : b.text)}</span>
+              </div>`;
+            });
+            if (blocks.filter(b => b.text.trim()).length > 6) {
+              html += `<div class="dhp-line" style="color:var(--muted); font-style:italic;">… more blocks</div>`;
+            }
+            html += `</div>`;
+          } else if (!entry.title) {
+            html += `<div class="dhp-empty">(Empty)</div>`;
+          }
+
+          if (entry.tags && entry.tags.length) {
+            html += `<div class="dhp-tags">${entry.tags.map(t => `<span class="dhp-tag">#${escapeHtml(t)}</span>`).join('')}</div>`;
+          }
+          html += `</div>`;
+        });
+      }
+
+      pop.innerHTML = html;
+      pop.classList.add('visible');
+
+      const rect = anchorEl.getBoundingClientRect();
+      const popRect = pop.getBoundingClientRect();
+      let left = rect.right + 10;
+      let top = rect.top - 6;
+      if (left + popRect.width > window.innerWidth - 12) left = rect.left - popRect.width - 10;
+      if (left < 10) left = 10;
+      if (top + popRect.height > window.innerHeight - 12) top = window.innerHeight - popRect.height - 12;
+      if (top < 10) top = 10;
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+
+      pop.onmouseenter = () => clearTimeout(hoverPopoverTimer);
+      pop.onmouseleave = () => {
+        clearTimeout(hoverPopoverTimer);
+        hoverPopoverTimer = setTimeout(() => hideDayHoverPopover(), 160);
+      };
+    }
+
+    function hideDayHoverPopover() {
+      document.getElementById('dayHoverPopover').classList.remove('visible');
+    }
+
+    function renderMonthPicker() {
+      document.getElementById('pickerYearLabel').textContent = pickerYear;
+      const grid = document.getElementById('pickerMonthsGrid');
+      grid.innerHTML = '';
+      monthShort.forEach((m, idx) => {
+        const btn = document.createElement('button');
+        btn.className = 'picker-month-btn';
+        btn.textContent = m;
+        if (pickerYear === currentYear && idx === currentMonth) btn.classList.add('active');
+        btn.addEventListener('click', () => {
+          currentYear = pickerYear;
+          currentMonth = idx;
+          const dayPart = selectedDate.split('-')[2] || '01';
+          const maxDays = new Date(currentYear, currentMonth + 1, 0).getDate();
+          selectedDate = formatDateStr(currentYear, currentMonth, Math.min(Number(dayPart), maxDays));
+          document.getElementById('monthPickerPopover').classList.remove('open');
+          renderCalendar();
+          renderFeed();
+          showToast(`Jumped to ${monthFull[currentMonth]} ${currentYear}`);
+        });
+        grid.appendChild(btn);
+      });
+    }
+
+    document.getElementById('calPickerBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      pickerYear = currentYear;
+      renderMonthPicker();
+      document.getElementById('monthPickerPopover').classList.toggle('open');
+    });
+
+    document.getElementById('pickerPrevYear').addEventListener('click', () => { pickerYear--; renderMonthPicker(); });
+    document.getElementById('pickerNextYear').addEventListener('click', () => { pickerYear++; renderMonthPicker(); });
+
+    document.addEventListener('click', (e) => {
+      const pop = document.getElementById('monthPickerPopover');
+      if (!pop.contains(e.target) && e.target.id !== 'calPickerBtn') pop.classList.remove('open');
+
+      if (openMenuBlockId && !e.target.closest('.outliner-actions-popover') && !e.target.closest('.outliner-handle')) {
+        openMenuBlockId = null;
+        if (document.getElementById('editorView').classList.contains('active')) renderOutliner();
+      }
+      if (inlineOpenMenuBlockId && !e.target.closest('.outliner-actions-popover') && !e.target.closest('.outliner-handle')) {
+        inlineOpenMenuBlockId = null;
+        renderFeed();
+      }
+      const ts = document.getElementById('tagSuggestPopup');
+      if (tagSuggestContext && !ts.contains(e.target) && e.target !== tagSuggestContext.inputEl) {
+        hideTagSuggestions();
+      }
+    });
+
+    // --- Inline outliner rows ---
+    function buildInlineOutliner(entry) {
+      const wrap = document.createElement('div');
+      wrap.className = 'outline-preview';
+
+      const blocks = entry.blocks && entry.blocks.length ? entry.blocks : textToBlocks('');
+
+      const hiddenSet = new Set();
+      let collapseIndent = null;
+      blocks.forEach((b, idx) => {
+        if (collapseIndent !== null) {
+          if ((b.indent || 0) > collapseIndent) { hiddenSet.add(idx); return; }
+          else collapseIndent = null;
+        }
+        if (b.collapsed) collapseIndent = b.indent || 0;
+      });
+
+      blocks.forEach((block, index) => {
+        if (hiddenSet.has(index)) return;
+
+        const row = document.createElement('div');
+        row.className = 'outline-preview-row' + (inlineOpenMenuBlockId === block.id ? ' menu-open' : '');
+        row.style.paddingLeft = `${(block.indent || 0) * 24}px`;
+        row.dataset.blockId = block.id;
+        row.dataset.index = index;
+
+        const handleBtn = document.createElement('button');
+        handleBtn.className = 'outliner-handle';
+        handleBtn.innerHTML = '☰';
+        handleBtn.title = 'Block actions';
+        handleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          inlineOpenMenuBlockId = (inlineOpenMenuBlockId === block.id) ? null : block.id;
+          renderFeed();
+        });
+        row.appendChild(handleBtn);
+
+        if (hasChild(blocks, index)) {
+          const colBtn = document.createElement('button');
+          colBtn.className = 'outliner-collapse-btn';
+          colBtn.textContent = block.collapsed ? '▸' : '▾';
+          colBtn.title = block.collapsed ? 'Expand subitems' : 'Collapse subitems';
+          colBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            block.collapsed = !block.collapsed;
+            saveEntries();
+            renderFeed();
+          });
+          row.appendChild(colBtn);
+        } else {
+          const sp = document.createElement('span');
+          sp.className = 'outliner-collapse-spacer';
+          row.appendChild(sp);
+        }
+
+        const bullet = document.createElement('span');
+        bullet.className = 'outline-preview-bullet' + (block.bullet === false ? ' paragraph' : '');
+        if (block.bullet === false) bullet.style.opacity = '0';
+        bullet.textContent = '•';
+        row.appendChild(bullet);
+
+        const ta = document.createElement('textarea');
+        ta.className = 'inline-block-input';
+        ta.rows = 1;
+        ta.value = block.text;
+        ta.placeholder = index === 0 ? 'Write your thoughts here...' : 'Type a new block...';
+
+        const resize = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
+        setTimeout(resize, 0);
+
+        ta.addEventListener('click', (e) => e.stopPropagation());
+        ta.addEventListener('input', () => {
+          block.text = ta.value;
+          resize();
+          entry.savedAt = formatSavedAtNow();
+          saveEntries();
+        });
+        ta.addEventListener('blur', () => { saveEntries(); renderCalendar(); });
+
+        ta.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            const pos = ta.selectionStart;
+            const before = block.text.slice(0, pos);
+            const after = block.text.slice(pos);
+            block.text = before;
+            const nb = { id: makeId(), text: after, indent: block.indent || 0, bullet: block.bullet !== false, collapsed: false };
+            blocks.splice(index + 1, 0, nb);
+            entry.blocks = blocks;
+            entry.savedAt = formatSavedAtNow();
+            saveEntries();
+            renderFeed();
+            focusInlineBlock(nb.id);
+            return;
+          }
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            if (e.shiftKey) block.indent = Math.max(0, (block.indent || 0) - 1);
+            else block.indent = Math.min(6, (block.indent || 0) + 1);
+            saveEntries();
+            renderFeed();
+            focusInlineBlock(block.id);
+            return;
+          }
+          if (e.key === 'Backspace' && ta.selectionStart === 0 && ta.selectionEnd === 0 && index > 0) {
+            e.preventDefault();
+            const prev = blocks[index - 1];
+            prev.text = prev.text + block.text;
+            blocks.splice(index, 1);
+            entry.blocks = blocks;
+            saveEntries();
+            renderFeed();
+            focusInlineBlock(prev.id, prev.text.length);
+            return;
+          }
+          if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            e.preventDefault();
+            if (e.key === 'ArrowUp' && index > 0) {
+              [blocks[index - 1], blocks[index]] = [blocks[index], blocks[index - 1]];
+            } else if (e.key === 'ArrowDown' && index < blocks.length - 1) {
+              [blocks[index + 1], blocks[index]] = [blocks[index], blocks[index + 1]];
+            }
+            entry.blocks = blocks;
+            saveEntries();
+            renderFeed();
+            focusInlineBlock(block.id);
+          }
+        });
+
+        row.appendChild(ta);
+
+        const pop = document.createElement('div');
+        pop.className = 'outliner-actions-popover';
+        pop.innerHTML = `
+          <button class="outliner-action-btn move-up">↑ Up</button>
+          <button class="outliner-action-btn move-down">↓ Down</button>
+          <button class="outliner-action-btn outdent-btn">← Outdent</button>
+          <button class="outliner-action-btn indent-btn">→ Indent</button>
+          <button class="outliner-action-btn toggle-bullet-btn">• / ¶</button>
+          <button class="outliner-action-btn danger del-block-btn">✕ Delete</button>
+        `;
+        pop.querySelector('.move-up').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (index > 0) {
+            [blocks[index - 1], blocks[index]] = [blocks[index], blocks[index - 1]];
+            inlineOpenMenuBlockId = null;
+            entry.blocks = blocks;
+            saveEntries();
+            renderFeed();
+          }
+        });
+        pop.querySelector('.move-down').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (index < blocks.length - 1) {
+            [blocks[index + 1], blocks[index]] = [blocks[index], blocks[index + 1]];
+            inlineOpenMenuBlockId = null;
+            entry.blocks = blocks;
+            saveEntries();
+            renderFeed();
+          }
+        });
+        pop.querySelector('.indent-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          block.indent = Math.min(6, (block.indent || 0) + 1);
+          inlineOpenMenuBlockId = null;
+          saveEntries();
+          renderFeed();
+        });
+        pop.querySelector('.outdent-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          block.indent = Math.max(0, (block.indent || 0) - 1);
+          inlineOpenMenuBlockId = null;
+          saveEntries();
+          renderFeed();
+        });
+        pop.querySelector('.toggle-bullet-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          block.bullet = block.bullet === false ? true : false;
+          inlineOpenMenuBlockId = null;
+          saveEntries();
+          renderFeed();
+        });
+        pop.querySelector('.del-block-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (blocks.length === 1) blocks[0].text = '';
+          else blocks.splice(index, 1);
+          inlineOpenMenuBlockId = null;
+          entry.blocks = blocks;
+          saveEntries();
+          renderFeed();
+        });
+        row.appendChild(pop);
+
+        if (block.collapsed && hasChild(blocks, index)) {
+          const cnt = countDescendants(blocks, index);
+          const badge = document.createElement('span');
+          badge.className = 'outliner-collapsed-badge';
+          badge.textContent = `▸ ${cnt} hidden`;
+          badge.style.cursor = 'pointer';
+          badge.addEventListener('click', (e) => {
+            e.stopPropagation();
+            block.collapsed = false;
+            saveEntries();
+            renderFeed();
+          });
+          row.appendChild(badge);
+        }
+
+        wrap.appendChild(row);
+      });
+
+      return wrap;
+    }
+
+    function focusInlineBlock(blockId, caretPos = null) {
+      const rows = document.querySelectorAll('.outline-preview-row');
+      const target = Array.from(rows).find(r => r.dataset.blockId === blockId);
+      if (target) {
+        const ta = target.querySelector('.inline-block-input');
+        if (ta) {
+          ta.focus();
+          const pos = caretPos !== null ? caretPos : ta.value.length;
+          ta.setSelectionRange(pos, pos);
+        }
+      }
+    }
+
+    // --- Render Feed ---
+    function renderFeed() {
+      const feed = document.getElementById('feedContainer');
+      feed.innerHTML = '';
+
+      if (activeView === 'tags') {
+        const tagPairs = getAllTagsWithCounts();
+        const header = document.createElement('div');
+        header.className = 'view-header';
+        header.innerHTML = `<h2>🏷️ All Tags</h2>
+          <button class="btn" id="printTagViewBtn">🖨️ Print ${activeTagFilter ? '#' + escapeHtml(activeTagFilter) : 'Tag View'}</button>`;
+        feed.appendChild(header);
+
+        document.getElementById('printTagViewBtn').addEventListener('click', () => {
+          openPrintPopup('tag', activeTagFilter || (tagPairs[0] ? tagPairs[0][0] : ''));
+        });
+
+        const cloud = document.createElement('div');
+        cloud.className = 'tags-cloud';
+        if (tagPairs.length === 0) {
+          cloud.innerHTML = `<div style="color:var(--muted); font-size:16px;">No tags yet. Add tags inline in any entry!</div>`;
+        } else {
+          tagPairs.forEach(([tag, count]) => {
+            const pill = document.createElement('div');
+            pill.className = 'tag-manager-pill' + (activeTagFilter === tag ? ' active' : '');
+            pill.innerHTML = `
+              <span># ${escapeHtml(tag)}</span>
+              <span class="count">${count}</span>
+              <button class="tag-print-btn" title="Print / Copy entries for this tag">🖨️</button>
+              <button class="tag-del-btn" title="Delete tag from all entries">✕</button>
+            `;
+            pill.addEventListener('click', (e) => {
+              if (e.target.closest('.tag-print-btn')) {
+                e.stopPropagation();
+                openPrintPopup('tag', tag);
+                return;
+              }
+              if (e.target.closest('.tag-del-btn')) {
+                e.stopPropagation();
+                if (confirm(`Remove tag "#${tag}" from all entries?`)) {
+                  entries.forEach(en => { en.tags = (en.tags || []).filter(x => x !== tag); });
+                  if (activeTagFilter === tag) activeTagFilter = null;
+                  saveEntries();
+                  renderFeed();
+                  renderCalendar();
+                  showToast(`Removed tag #${tag}`);
+                }
+                return;
+              }
+              activeTagFilter = activeTagFilter === tag ? null : tag;
+              renderFeed();
+            });
+            cloud.appendChild(pill);
+          });
+        }
+        feed.appendChild(cloud);
+
+        if (activeTagFilter) {
+          const filterRow = document.createElement('div');
+          filterRow.className = 'view-header';
+          filterRow.innerHTML = `<span class="filter-chip">Filtered by #${escapeHtml(activeTagFilter)} <button id="clearTagFilter">✕</button></span>`;
+          feed.appendChild(filterRow);
+          document.getElementById('clearTagFilter').addEventListener('click', () => { activeTagFilter = null; renderFeed(); });
+        }
+      } else if (activeTagFilter) {
+        const filterRow = document.createElement('div');
+        filterRow.className = 'view-header';
+        filterRow.innerHTML = `<span class="filter-chip">Tag: #${escapeHtml(activeTagFilter)} <button id="clearTagFilter">✕</button></span>`;
+        feed.appendChild(filterRow);
+        document.getElementById('clearTagFilter').addEventListener('click', () => { activeTagFilter = null; renderFeed(); });
+      }
+
+      let list = [...entries];
+
+      if (activeView === 'drafts') list = list.filter(e => !entryHasContent(e));
+      else if (activeView === 'entries') list = list.filter(e => entryHasContent(e));
+      else if (activeView === 'home' && !activeTagFilter) list = list.filter(e => e.date === selectedDate);
+
+      if (activeTagFilter) list = list.filter(e => (e.tags || []).includes(activeTagFilter));
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        list = list.filter(e =>
+          (e.title || '').toLowerCase().includes(q) ||
+          getBlocksPlainText(e.blocks).toLowerCase().includes(q) ||
+          e.date.includes(q) ||
+          (e.tags || []).some(t => t.toLowerCase().includes(q))
+        );
+      }
+
+      list.sort((a, b) => sortDesc ? b.id - a.id : a.id - b.id);
+
+      if (list.length === 0 && activeView !== 'tags') {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'text-align:center; color:#8fa39b; padding: 44px; font-size:17px;';
+        empty.innerHTML = `No entries found. Click <b>+</b> to create a new entry!`;
+        feed.appendChild(empty);
+        return;
+      }
+
+      list.forEach(entry => {
+        const card = document.createElement('div');
+        card.className = 'entry-card';
+        card.dataset.entryId = entry.id;
+
+        const header = document.createElement('div');
+        header.className = 'entry-header';
+        header.innerHTML = `
+          <div class="entry-time">🕒 ${entry.time || '12:00 PM'} &nbsp;·&nbsp; ${getDisplayDate(entry.date)}</div>
+          <div class="entry-actions">
+            <button class="cal-btn" title="Send to Google Calendar">📅</button>
+            <button class="focus-btn" title="Focus this note in full page">✎ Focus</button>
+            <button class="del-btn" title="Delete entry">✕</button>
+          </div>
+        `;
+        header.querySelector('.focus-btn').addEventListener('click', (e) => { e.stopPropagation(); openEditor(entry.id); });
+        header.querySelector('.cal-btn').addEventListener('click', (e) => { e.stopPropagation(); openCalSendModal(entry.id); });
+        header.querySelector('.del-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (confirm('Delete this entry?')) {
+            entries = entries.filter(x => x.id !== entry.id);
+            saveEntries();
+            renderCalendar();
+            renderFeed();
+          }
+        });
+        card.appendChild(header);
+
+        const titleEl = document.createElement('div');
+        titleEl.className = 'entry-title';
+        titleEl.contentEditable = 'true';
+        titleEl.dataset.placeholder = 'Title...';
+        titleEl.textContent = entry.title || '';
+        titleEl.addEventListener('click', (e) => e.stopPropagation());
+        titleEl.addEventListener('input', () => {
+          entry.title = titleEl.textContent.trim();
+          entry.savedAt = formatSavedAtNow();
+          saveEntries();
+        });
+        titleEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); titleEl.blur(); }
+        });
+        card.appendChild(titleEl);
+
+        card.appendChild(buildInlineOutliner(entry));
+
+        // Tag row with autocomplete suggestions
+        const tagRow = document.createElement('div');
+        tagRow.className = 'tag-list';
+        const pillsWrapper = document.createElement('span');
+        pillsWrapper.style.display = 'inline-flex';
+        pillsWrapper.style.gap = '7px';
+        pillsWrapper.style.flexWrap = 'wrap';
+        pillsWrapper.innerHTML = renderTagPillsHtml(entry.tags);
+        pillsWrapper.querySelectorAll('.tag-pill').forEach(pill => {
+          pill.addEventListener('click', (e) => {
+            e.stopPropagation();
+            activeTagFilter = pill.dataset.tag;
+            renderFeed();
+          });
+        });
+        tagRow.appendChild(pillsWrapper);
+
+        const tagInput = document.createElement('input');
+        tagInput.type = 'text';
+        tagInput.className = 'inline-tag-input';
+        tagInput.placeholder = '+ tag';
+
+        function addInlineTag(val) {
+          const clean = val.trim().replace(/^#/, '').toLowerCase();
+          if (clean && !(entry.tags || []).includes(clean)) {
+            entry.tags = [...(entry.tags || []), clean];
+            entry.savedAt = formatSavedAtNow();
+            saveEntries();
+            renderFeed();
+          }
+        }
+
+        tagInput.addEventListener('click', (e) => e.stopPropagation());
+        bindTagInputAutocomplete(tagInput, () => entry.tags || [], addInlineTag);
+        tagInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ',') {
+            e.preventDefault();
+            addInlineTag(tagInput.value);
+            tagInput.value = '';
+            hideTagSuggestions();
+          }
+        });
+        tagRow.appendChild(tagInput);
+        card.appendChild(tagRow);
+
+        feed.appendChild(card);
+      });
+    }
+
+    // ===== FOCUS EDITOR =====
+    function renderEditorTagChips() {
+      const container = document.getElementById('editorTagChips');
+      container.innerHTML = '';
+      editorTags.forEach(tag => {
+        const chip = document.createElement('span');
+        chip.className = 'editor-tag-chip';
+        chip.innerHTML = `#${escapeHtml(tag)} <button title="Remove">×</button>`;
+        chip.querySelector('button').addEventListener('click', () => {
+          editorTags = editorTags.filter(t => t !== tag);
+          renderEditorTagChips();
+        });
+        container.appendChild(chip);
+      });
+    }
+
+    const editorTagInputEl = document.getElementById('editorTagInput');
+    function addEditorTag(val) {
+      const clean = val.trim().replace(/^#/, '').toLowerCase();
+      if (clean && !editorTags.includes(clean)) {
+        editorTags.push(clean);
+        renderEditorTagChips();
+      }
+    }
+    bindTagInputAutocomplete(editorTagInputEl, () => editorTags, addEditorTag);
+
+    editorTagInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ',') {
+        e.preventDefault();
+        addEditorTag(editorTagInputEl.value);
+        editorTagInputEl.value = '';
+        hideTagSuggestions();
+      } else if (e.key === 'Backspace' && editorTagInputEl.value === '' && editorTags.length > 0) {
+        editorTags.pop();
+        renderEditorTagChips();
+      }
+    });
+
+    function renderOutliner() {
+      const container = document.getElementById('outlinerContainer');
+      container.innerHTML = '';
+
+      if (!editorBlocks.length) {
+        editorBlocks = [{ id: makeId(), text: '', indent: 0, bullet: true, collapsed: false }];
+      }
+
+      const hiddenSet = new Set();
+      let collapseIndent = null;
+      editorBlocks.forEach((b, idx) => {
+        if (collapseIndent !== null) {
+          if ((b.indent || 0) > collapseIndent) { hiddenSet.add(idx); return; }
+          else collapseIndent = null;
+        }
+        if (b.collapsed) collapseIndent = b.indent || 0;
+      });
+
+      editorBlocks.forEach((block, index) => {
+        if (hiddenSet.has(index)) return;
+
+        const row = document.createElement('div');
+        row.className = 'outliner-row' + (openMenuBlockId === block.id ? ' menu-open' : '');
+        row.style.marginLeft = `${(block.indent || 0) * 26}px`;
+        row.dataset.index = index;
+        row.dataset.blockId = block.id;
+
+        const handleBtn = document.createElement('button');
+        handleBtn.className = 'outliner-handle';
+        handleBtn.innerHTML = '☰';
+        handleBtn.title = 'Block actions';
+        handleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openMenuBlockId = (openMenuBlockId === block.id) ? null : block.id;
+          renderOutliner();
+        });
+        row.appendChild(handleBtn);
+
+        if (hasChild(editorBlocks, index)) {
+          const colBtn = document.createElement('button');
+          colBtn.className = 'outliner-collapse-btn';
+          colBtn.textContent = block.collapsed ? '▸' : '▾';
+          colBtn.title = block.collapsed ? 'Expand subitems' : 'Collapse subitems';
+          colBtn.addEventListener('click', () => {
+            block.collapsed = !block.collapsed;
+            saveEditorEntry(false);
+            renderOutliner();
+          });
+          row.appendChild(colBtn);
+        } else {
+          const spacer = document.createElement('span');
+          spacer.className = 'outliner-collapse-spacer';
+          row.appendChild(spacer);
+        }
+
+        const bulletSpan = document.createElement('span');
+        bulletSpan.className = 'outliner-bullet' + (block.bullet === false ? ' paragraph' : '');
+        bulletSpan.textContent = '•';
+        row.appendChild(bulletSpan);
+
+        const popover = document.createElement('div');
+        popover.className = 'outliner-actions-popover';
+        popover.innerHTML = `
+          <button class="outliner-action-btn move-up">↑ Up</button>
+          <button class="outliner-action-btn move-down">↓ Down</button>
+          <button class="outliner-action-btn outdent-btn">← Outdent</button>
+          <button class="outliner-action-btn indent-btn">→ Indent</button>
+          <button class="outliner-action-btn toggle-bullet-btn">• / ¶</button>
+          <button class="outliner-action-btn danger del-block-btn">✕ Delete</button>
+        `;
+        row.appendChild(popover);
+
+        popover.querySelector('.move-up').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (index > 0) {
+            [editorBlocks[index - 1], editorBlocks[index]] = [editorBlocks[index], editorBlocks[index - 1]];
+            openMenuBlockId = null; saveEditorEntry(false); renderOutliner();
+          }
+        });
+        popover.querySelector('.move-down').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (index < editorBlocks.length - 1) {
+            [editorBlocks[index + 1], editorBlocks[index]] = [editorBlocks[index], editorBlocks[index + 1]];
+            openMenuBlockId = null; saveEditorEntry(false); renderOutliner();
+          }
+        });
+        popover.querySelector('.indent-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          block.indent = Math.min(6, (block.indent || 0) + 1);
+          openMenuBlockId = null; saveEditorEntry(false); renderOutliner();
+        });
+        popover.querySelector('.outdent-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          block.indent = Math.max(0, (block.indent || 0) - 1);
+          openMenuBlockId = null; saveEditorEntry(false); renderOutliner();
+        });
+        popover.querySelector('.toggle-bullet-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          block.bullet = block.bullet === false ? true : false;
+          openMenuBlockId = null; saveEditorEntry(false); renderOutliner();
+        });
+        popover.querySelector('.del-block-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (editorBlocks.length === 1) editorBlocks[0].text = '';
+          else editorBlocks.splice(index, 1);
+          openMenuBlockId = null; saveEditorEntry(false); renderOutliner();
+        });
+
+        const input = document.createElement('textarea');
+        input.className = 'outliner-input';
+        input.rows = 1;
+        input.value = block.text;
+        input.placeholder = index === 0 ? 'Write your thoughts here...' : 'Type a new block...';
+
+        const autoResize = () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; };
+        setTimeout(autoResize, 0);
+        input.addEventListener('input', () => { block.text = input.value; autoResize(); scheduleAutoSave(); });
+
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            const pos = input.selectionStart;
+            const before = block.text.slice(0, pos);
+            const after = block.text.slice(pos);
+            block.text = before;
+            const newBlock = { id: makeId(), text: after, indent: block.indent || 0, bullet: block.bullet !== false, collapsed: false };
+            editorBlocks.splice(index + 1, 0, newBlock);
+            saveEditorEntry(false);
+            renderOutliner();
+            focusBlockById(newBlock.id);
+            return;
+          }
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            if (e.shiftKey) block.indent = Math.max(0, (block.indent || 0) - 1);
+            else block.indent = Math.min(6, (block.indent || 0) + 1);
+            saveEditorEntry(false);
+            renderOutliner();
+            focusBlockById(block.id);
+            return;
+          }
+          if (e.key === 'Backspace' && input.selectionStart === 0 && input.selectionEnd === 0 && index > 0) {
+            e.preventDefault();
+            const prev = editorBlocks[index - 1];
+            prev.text = prev.text + block.text;
+            editorBlocks.splice(index, 1);
+            saveEditorEntry(false);
+            renderOutliner();
+            focusBlockById(prev.id, prev.text.length);
+            return;
+          }
+          if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            e.preventDefault();
+            if (e.key === 'ArrowUp' && index > 0) {
+              [editorBlocks[index - 1], editorBlocks[index]] = [editorBlocks[index], editorBlocks[index - 1]];
+            } else if (e.key === 'ArrowDown' && index < editorBlocks.length - 1) {
+              [editorBlocks[index + 1], editorBlocks[index]] = [editorBlocks[index], editorBlocks[index + 1]];
+            }
+            saveEditorEntry(false);
+            renderOutliner();
+            focusBlockById(block.id);
+          }
+        });
+
+        row.appendChild(input);
+
+        if (block.collapsed && hasChild(editorBlocks, index)) {
+          const cnt = countDescendants(editorBlocks, index);
+          const badge = document.createElement('span');
+          badge.className = 'outliner-collapsed-badge';
+          badge.textContent = `▸ ${cnt} hidden`;
+          badge.style.cursor = 'pointer';
+          badge.addEventListener('click', () => {
+            block.collapsed = false;
+            saveEditorEntry(false);
+            renderOutliner();
+          });
+          row.appendChild(badge);
+        }
+
+        container.appendChild(row);
+      });
+    }
+
+    function focusBlockById(blockId, caretPos = null) {
+      const rows = document.querySelectorAll('#outlinerContainer .outliner-row');
+      const targetRow = Array.from(rows).find(r => r.dataset.blockId === blockId);
+      if (targetRow) {
+        const ta = targetRow.querySelector('.outliner-input');
+        if (ta) {
+          ta.focus();
+          const pos = caretPos !== null ? caretPos : ta.value.length;
+          ta.setSelectionRange(pos, pos);
+        }
+      }
+    }
+
+    function scheduleAutoSave() {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = setTimeout(() => {
+        const title = document.getElementById('editorTitleInput').value.trim();
+        const hasBlockText = editorBlocks.some(b => b.text.trim());
+        if (editingEntryId || title || hasBlockText || editorTags.length) {
+          saveEditorEntry(false);
+        }
+      }, 1000);
+    }
+
+    function openEditor(entryId = null) {
+      editingEntryId = entryId;
+      openMenuBlockId = null;
+
+      if (entryId) {
+        const existing = entries.find(e => e.id === entryId);
+        if (existing) {
+          editorDate = existing.date;
+          document.getElementById('editorTitleInput').value = existing.title || '';
+          editorTags = [...(existing.tags || [])];
+          editorBlocks = existing.blocks && existing.blocks.length
+            ? existing.blocks.map(b => ({ ...b }))
+            : textToBlocks('');
+          document.getElementById('savedAtText').textContent = existing.savedAt || formatSavedAtNow();
+          document.getElementById('editorDayTime').innerHTML = `${getLongDateParts(existing.date).weekday}, <span>${existing.time || formatTimeNow()}</span>`;
+        }
+      } else {
+        editorDate = selectedDate;
+        document.getElementById('editorTitleInput').value = '';
+        editorTags = activeTagFilter ? [activeTagFilter] : [];
+        editorBlocks = [{ id: makeId(), text: '', indent: 0, bullet: true, collapsed: false }];
+        document.getElementById('savedAtText').textContent = formatSavedAtNow();
+        document.getElementById('editorDayTime').innerHTML = `${getLongDateParts(editorDate).weekday}, <span>${formatTimeNow()}</span>`;
+      }
+
+      renderEditorTagChips();
+      updateEditorDateUI();
+      renderOutliner();
+      document.getElementById('editorView').classList.add('active');
+      setTimeout(() => focusBlockById(editorBlocks[0].id), 50);
+    }
+
+    function updateEditorDateUI() {
+      const parts = getLongDateParts(editorDate);
+      document.getElementById('editorDateText').innerHTML = `<span class="day-num">${parts.day}</span> ${parts.monthName} ${parts.year}`;
+      document.getElementById('editorDatePicker').value = editorDate;
+      const currentTimeSpan = document.querySelector('#editorDayTime span')?.textContent || formatTimeNow();
+      document.getElementById('editorDayTime').innerHTML = `${parts.weekday}, <span>${currentTimeSpan}</span>`;
+    }
+
+    function saveEditorEntry(closeAfter = true) {
+      const title = document.getElementById('editorTitleInput').value.trim();
+      const savedAt = formatSavedAtNow();
+      const timeNow = formatTimeNow();
+      const cleanBlocks = editorBlocks.map(b => ({
+        id: b.id || makeId(),
+        text: b.text || '',
+        indent: Math.max(0, b.indent || 0),
+        bullet: b.bullet !== false,
+        collapsed: !!b.collapsed
+      }));
+
+      if (editingEntryId) {
+        const existing = entries.find(e => e.id === editingEntryId);
+        if (existing) {
+          existing.date = editorDate;
+          existing.title = title;
+          existing.blocks = cleanBlocks;
+          existing.tags = [...editorTags];
+          existing.savedAt = savedAt;
+        }
+      } else {
+        const newEntry = { id: Date.now(), date: editorDate, time: timeNow, title, tags: [...editorTags], blocks: cleanBlocks, savedAt };
+        entries.unshift(newEntry);
+        editingEntryId = newEntry.id;
+      }
+
+      saveEntries();
+      document.getElementById('savedAtText').textContent = savedAt;
+      selectedDate = editorDate;
+      const [y, m] = editorDate.split('-').map(Number);
+      currentYear = y;
+      currentMonth = m - 1;
+
+      renderCalendar();
+      renderFeed();
+
+      if (closeAfter) {
+        document.getElementById('editorView').classList.remove('active');
+        showToast('Entry saved!');
+      }
+    }
+
+    document.getElementById('editorTitleInput').addEventListener('input', scheduleAutoSave);
+
+    function createInlineEntry(dateStr) {
+      const newEntry = normalizeEntry({
+        id: Date.now(),
+        date: dateStr,
+        time: formatTimeNow(),
+        title: '',
+        tags: activeTagFilter ? [activeTagFilter] : [],
+        blocks: [{ id: makeId(), text: '', indent: 0, bullet: true, collapsed: false }],
+        savedAt: formatSavedAtNow()
+      });
+      entries.unshift(newEntry);
+      saveEntries();
+      renderCalendar();
+      renderFeed();
+      setTimeout(() => focusInlineBlock(newEntry.blocks[0].id), 60);
+    }
+
+    document.getElementById('addEntryBtn').addEventListener('click', () => createInlineEntry(selectedDate));
+    document.getElementById('promptFabBtn').addEventListener('click', () => {
+      const newEntry = normalizeEntry({
+        id: Date.now(),
+        date: selectedDate,
+        time: formatTimeNow(),
+        title: '',
+        tags: activeTagFilter ? [activeTagFilter] : [],
+        blocks: [
+          { id: makeId(), text: 'Today I felt grateful for:', indent: 0, bullet: true, collapsed: false },
+          { id: makeId(), text: '', indent: 1, bullet: true, collapsed: false },
+          { id: makeId(), text: 'What challenged me today:', indent: 0, bullet: true, collapsed: false },
+          { id: makeId(), text: '', indent: 1, bullet: true, collapsed: false }
+        ],
+        savedAt: formatSavedAtNow()
+      });
+      entries.unshift(newEntry);
+      saveEntries();
+      renderCalendar();
+      renderFeed();
+    });
+
+    document.getElementById('discardBtn').addEventListener('click', () => {
+      if (confirm('Discard changes? Unsaved edits will be lost.')) {
+        document.getElementById('editorView').classList.remove('active');
+      }
+    });
+
+    document.getElementById('doneBtn').addEventListener('click', () => saveEditorEntry(true));
+
+    document.getElementById('editorDatePicker').addEventListener('change', (e) => {
+      if (e.target.value) { editorDate = e.target.value; updateEditorDateUI(); }
+    });
+
+    document.getElementById('railImageBtn').addEventListener('click', () => {
+      const url = prompt('Enter image URL:', 'https://picsum.photos/600/300');
+      if (url) {
+        editorBlocks.push({ id: makeId(), text: `![Image](${url})`, indent: 0, bullet: false, collapsed: false });
+        saveEditorEntry(false);
+        renderOutliner();
+      }
+    });
+
+    document.getElementById('railPromptBtn').addEventListener('click', () => {
+      const prompts = [
+        'What are three things I am grateful for today?',
+        'How am I feeling right now, physically and mentally?',
+        'What went well today, and what could I improve tomorrow?'
+      ];
+      const pick = prompts[Math.floor(Math.random() * prompts.length)];
+      editorBlocks.push({ id: makeId(), text: pick, indent: 0, bullet: true, collapsed: false });
+      saveEditorEntry(false);
+      renderOutliner();
+    });
+
+    document.querySelectorAll('.nav-item').forEach(item => {
+      item.addEventListener('click', () => {
+        document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+        item.classList.add('active');
+        activeView = item.dataset.view;
+        if (activeView !== 'tags') activeTagFilter = null;
+        renderFeed();
+      });
+    });
+
+    document.getElementById('prevMonth').addEventListener('click', () => {
+      currentMonth--;
+      if (currentMonth < 0) { currentMonth = 11; currentYear--; }
+      renderCalendar();
+    });
+    document.getElementById('nextMonth').addEventListener('click', () => {
+      currentMonth++;
+      if (currentMonth > 11) { currentMonth = 0; currentYear++; }
+      renderCalendar();
+    });
+
+    document.getElementById('todayBadge').addEventListener('click', () => {
+      const now = new Date();
+      currentYear = now.getFullYear();
+      currentMonth = now.getMonth();
+      selectedDate = formatDateStr(currentYear, currentMonth, now.getDate());
+      activeTagFilter = null;
+      renderCalendar();
+      renderFeed();
+    });
+
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      searchQuery = e.target.value;
+      renderFeed();
+    });
+
+    document.getElementById('sortBtn').addEventListener('click', (e) => {
+      sortDesc = !sortDesc;
+      e.target.textContent = sortDesc ? 'Latest ▼' : 'Oldest ▲';
+      renderFeed();
+    });
+
+    document.getElementById('throwbackBtn').addEventListener('click', () => {
+      if (entries.length === 0) return showToast('No entries yet!');
+      const rand = entries[Math.floor(Math.random() * entries.length)];
+      selectedDate = rand.date;
+      const [y, m] = rand.date.split('-').map(Number);
+      currentYear = y; currentMonth = m - 1;
+      activeView = 'home';
+      activeTagFilter = null;
+      document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === 'home'));
+      renderCalendar();
+      renderFeed();
+      showToast(`Jumped to ${getDisplayDate(rand.date)}`);
+    });
+
+    // ===== PRINT / PREVIEW POPOUT =====
+    function getDateRangeForPrint(mode) {
+      const [y, m, d] = selectedDate.split('-').map(Number);
+      const base = new Date(y, m - 1, d);
+
+      if (mode === 'day') {
+        return {
+          start: selectedDate, end: selectedDate,
+          label: base.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
+        };
+      }
+      if (mode === 'week') {
+        const start = new Date(base);
+        start.setDate(base.getDate() - base.getDay());
+        const end = new Date(start);
+        end.setDate(start.getDate() + 6);
+        return {
+          start: formatDateStr(start.getFullYear(), start.getMonth(), start.getDate()),
+          end: formatDateStr(end.getFullYear(), end.getMonth(), end.getDate()),
+          label: `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
+        };
+      }
+      const startStr = formatDateStr(y, m - 1, 1);
+      const lastDay = new Date(y, m, 0).getDate();
+      return {
+        start: startStr, end: formatDateStr(y, m - 1, lastDay),
+        label: `${monthFull[m - 1]} ${y}`
+      };
+    }
+
+    function buildPrintBlocksHtml(blocks) {
+      if (!blocks || !blocks.length) return `<div class="print-empty">(No content)</div>`;
+      const rows = blocks.filter(b => b.text.trim() || b.bullet !== false);
+      if (rows.length === 0) return `<div class="print-empty">(No content)</div>`;
+      return `<div class="print-blocks">${rows.map(b => `
+        <div class="print-block-row" style="padding-left:${(b.indent || 0) * 22}px">
+          ${b.bullet !== false ? '<span class="print-block-bullet">•</span>' : ''}
+          <span>${escapeHtml(b.text || '')}</span>
+        </div>
+      `).join('')}</div>`;
+    }
+
+    function populatePrintTagSelect() {
+      const sel = document.getElementById('printTagSelect');
+      const tagPairs = getAllTagsWithCounts();
+      const prev = printTagSelection;
+      sel.innerHTML = '';
+      if (tagPairs.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = ''; opt.textContent = 'No tags available';
+        sel.appendChild(opt);
+      } else {
+        const allOpt = document.createElement('option');
+        allOpt.value = '__ALL__'; allOpt.textContent = 'All tagged entries';
+        sel.appendChild(allOpt);
+        tagPairs.forEach(([tag, count]) => {
+          const opt = document.createElement('option');
+          opt.value = tag; opt.textContent = `#${tag} (${count})`;
+          sel.appendChild(opt);
+        });
+      }
+      if (prev && Array.from(sel.options).some(o => o.value === prev)) {
+        sel.value = prev;
+      } else {
+        sel.value = tagPairs.length ? tagPairs[0][0] : '';
+      }
+      printTagSelection = sel.value;
+    }
+
+    function renderPrintPreview() {
+      const paper = document.getElementById('printPaper');
+      const rangeLabel = document.getElementById('printRangeLabel');
+      const tagSelect = document.getElementById('printTagSelect');
+      tagSelect.classList.toggle('visible', printRange === 'tag');
+
+      let filtered = [];
+      let docSubtitle = '';
+
+      if (printRange === 'tag') {
+        populatePrintTagSelect();
+        const chosen = tagSelect.value;
+        if (chosen === '__ALL__') {
+          filtered = entries.filter(e => (e.tags || []).length > 0 && entryHasContent(e));
+          docSubtitle = `All tagged entries · ${filtered.length} entr${filtered.length === 1 ? 'y' : 'ies'}`;
+          rangeLabel.textContent = 'All tagged entries';
+        } else if (chosen) {
+          filtered = entries.filter(e => (e.tags || []).includes(chosen) && entryHasContent(e));
+          docSubtitle = `Tag #${chosen} · ${filtered.length} entr${filtered.length === 1 ? 'y' : 'ies'}`;
+          rangeLabel.textContent = `#${chosen}`;
+        } else {
+          filtered = [];
+          docSubtitle = 'No tag selected';
+          rangeLabel.textContent = 'No tags';
+        }
+      } else {
+        const range = getDateRangeForPrint(printRange);
+        rangeLabel.textContent = range.label;
+        filtered = entries.filter(e => e.date >= range.start && e.date <= range.end && entryHasContent(e));
+        docSubtitle = `${range.label} · ${filtered.length} entr${filtered.length === 1 ? 'y' : 'ies'}`;
+      }
+
+      const byDate = {};
+      filtered.forEach(e => {
+        if (!byDate[e.date]) byDate[e.date] = [];
+        byDate[e.date].push(e);
+      });
+      const sortedDates = Object.keys(byDate).sort();
+
+      const titleLabel = printRange === 'tag'
+        ? `Tag View${tagSelect.value && tagSelect.value !== '__ALL__' ? ' — #' + tagSelect.value : ''}`
+        : `${printRange.charAt(0).toUpperCase() + printRange.slice(1)} View`;
+
+      let html = `
+        <div class="print-doc-title">Daybook — ${escapeHtml(titleLabel)}</div>
+        <div class="print-doc-sub">${escapeHtml(docSubtitle)}</div>
+      `;
+
+      if (filtered.length === 0) {
+        html += `<div class="print-empty" style="font-size:17px;">No entries found for this view.</div>`;
+        paper.innerHTML = html;
+        return;
+      }
+
+      sortedDates.forEach(dateStr => {
+        const dayObj = new Date(dateStr + 'T00:00:00');
+        const dayHeading = dayObj.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+        html += `<div class="print-day-section">`;
+        html += `<div class="print-day-heading">${dayHeading}</div>`;
+        byDate[dateStr].sort((a, b) => a.id - b.id).forEach(entry => {
+          html += `
+            <div class="print-entry">
+              <div class="print-entry-meta">🕒 ${entry.time || ''}</div>
+              ${entry.title ? `<div class="print-entry-title">${escapeHtml(entry.title)}</div>` : ''}
+              ${buildPrintBlocksHtml(entry.blocks)}
+              ${entry.tags && entry.tags.length ? `<div class="print-entry-tags">${entry.tags.map(t => `<span class="print-tag">#${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+            </div>
+          `;
+        });
+        html += `</div>`;
+      });
+
+      paper.innerHTML = html;
+    }
+
+    function openPrintPopup(mode = 'day', tag = '') {
+      printRange = mode;
+      if (mode === 'tag' && tag) printTagSelection = tag;
+      document.querySelectorAll('.print-tab').forEach(t => t.classList.toggle('active', t.dataset.range === mode));
+      renderPrintPreview();
+      document.getElementById('printBackdrop').classList.add('open');
+    }
+
+    document.getElementById('printBtn').addEventListener('click', () => {
+      openPrintPopup(activeView === 'tags' && activeTagFilter ? 'tag' : 'day', activeTagFilter || '');
+    });
+
+    document.querySelectorAll('.print-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        printRange = tab.dataset.range;
+        document.querySelectorAll('.print-tab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        renderPrintPreview();
+      });
+    });
+
+    document.getElementById('printTagSelect').addEventListener('change', (e) => {
+      printTagSelection = e.target.value;
+      renderPrintPreview();
+    });
+
+    document.getElementById('closePrintBtn').addEventListener('click', () => {
+      document.getElementById('printBackdrop').classList.remove('open');
+    });
+
+    document.getElementById('printBackdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'printBackdrop') document.getElementById('printBackdrop').classList.remove('open');
+    });
+
+    document.getElementById('doPrintPdfBtn').addEventListener('click', () => {
+      window.print();
+    });
+
+    function buildPlainTextForPrint() {
+      const tagSelect = document.getElementById('printTagSelect');
+      let filtered = [];
+      let headerLabel = '';
+
+      if (printRange === 'tag') {
+        const chosen = tagSelect.value;
+        if (chosen === '__ALL__') {
+          filtered = entries.filter(e => (e.tags || []).length > 0 && entryHasContent(e));
+          headerLabel = 'TAG VIEW — ALL TAGGED ENTRIES';
+        } else {
+          filtered = entries.filter(e => (e.tags || []).includes(chosen) && entryHasContent(e));
+          headerLabel = `TAG VIEW — #${chosen}`;
+        }
+      } else {
+        const range = getDateRangeForPrint(printRange);
+        filtered = entries.filter(e => e.date >= range.start && e.date <= range.end && entryHasContent(e));
+        headerLabel = `${printRange.toUpperCase()} — ${range.label}`;
+      }
+
+      const byDate = {};
+      filtered.forEach(e => {
+        if (!byDate[e.date]) byDate[e.date] = [];
+        byDate[e.date].push(e);
+      });
+      const sortedDates = Object.keys(byDate).sort();
+
+      let out = `Daybook — ${headerLabel}\n========================================\n\n`;
+      if (filtered.length === 0) return out + '(No entries)';
+
+      sortedDates.forEach(dateStr => {
+        const dayObj = new Date(dateStr + 'T00:00:00');
+        const heading = dayObj.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+        out += `\n## ${heading}\n`;
+        byDate[dateStr].sort((a, b) => a.id - b.id).forEach(entry => {
+          out += `\n[${entry.time}]${entry.title ? ' ' + entry.title : ''}\n`;
+          (entry.blocks || []).forEach(b => {
+            const indent = '  '.repeat(b.indent || 0);
+            const bullet = b.bullet !== false ? '• ' : '';
+            if (b.text.trim()) out += `${indent}${bullet}${b.text}\n`;
+          });
+          if (entry.tags && entry.tags.length) out += `Tags: ${entry.tags.map(t => '#' + t).join(' ')}\n`;
+        });
+      });
+      return out;
+    }
+
+    document.getElementById('copyPrintTextBtn').addEventListener('click', async () => {
+      const text = buildPlainTextForPrint();
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('Copied view text to clipboard!');
+      } catch (err) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        showToast('Copied view text to clipboard!');
+      }
+    });
+
+    // ===== EXPORT & IMPORT =====
+    document.getElementById('exportBtn').addEventListener('click', () => {
+      const payload = { app: 'Daybook', version: 12, exportedAt: new Date().toISOString(), entries };
+      const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(payload, null, 2));
+      const a = document.createElement('a');
+      const today = new Date().toISOString().slice(0, 10);
+      a.href = dataStr;
+      a.download = `daybook_backup_${today}.json`;
+      a.click();
+      showToast(`Exported daybook_backup_${today}.json`);
+    });
+
+    document.getElementById('importBtn').addEventListener('click', () => {
+      document.getElementById('importFileInput').value = '';
+      document.getElementById('importFileInput').click();
+    });
+
+    document.getElementById('importFileInput').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        try {
+          const raw = JSON.parse(ev.target.result);
+          const importedEntries = Array.isArray(raw) ? raw : (Array.isArray(raw.entries) ? raw.entries : null);
+          if (!importedEntries) throw new Error('Invalid format');
+          pendingImportData = importedEntries.map(normalizeEntry);
+          document.getElementById('importSummary').textContent =
+            `Found ${pendingImportData.length} entry(ies) in "${file.name}". How would you like to import?`;
+          document.getElementById('importModal').classList.add('open');
+        } catch (err) {
+          alert('Could not read this file. Please select a valid Daybook JSON backup.');
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    document.getElementById('importCancelBtn').addEventListener('click', () => {
+      pendingImportData = null;
+      document.getElementById('importModal').classList.remove('open');
+    });
+
+    document.getElementById('importMergeBtn').addEventListener('click', () => {
+      if (!pendingImportData) return;
+      let added = 0, updated = 0;
+      pendingImportData.forEach(imp => {
+        const existingIdx = entries.findIndex(e => String(e.id) === String(imp.id));
+        if (existingIdx >= 0) {
+          const ex = entries[existingIdx];
+          ex.tags = Array.from(new Set([...(ex.tags || []), ...(imp.tags || [])]));
+          if (!ex.title && imp.title) ex.title = imp.title;
+          if ((!ex.blocks || !ex.blocks.some(b => b.text.trim())) && imp.blocks.some(b => b.text.trim())) {
+            ex.blocks = imp.blocks;
+          }
+          updated++;
+        } else {
+          entries.push(imp);
+          added++;
+        }
+      });
+      saveEntries();
+      document.getElementById('importModal').classList.remove('open');
+      pendingImportData = null;
+      renderCalendar();
+      renderFeed();
+      showToast(`Imported: ${added} added, ${updated} merged`);
+    });
+
+    document.getElementById('importReplaceBtn').addEventListener('click', () => {
+      if (!pendingImportData) return;
+      if (!confirm('Are you sure? This will REPLACE all current entries with the imported file.')) return;
+      entries = pendingImportData;
+      saveEntries();
+      document.getElementById('importModal').classList.remove('open');
+      pendingImportData = null;
+      renderCalendar();
+      renderFeed();
+      showToast(`Replaced Daybook with ${entries.length} imported entries`);
+    });
+
+
+    // =====================================================================
+    // GOOGLE CLOUD: Firebase sign-in + Firestore sync + Google Calendar
+    // (ported from Jots-v11). Entries live at
+    //   users/{uid}/daybook/data/entries/{entryId}
+    // so they never collide with Cloud Jots data (users/{uid}/cloud_notes/...).
+    // localStorage stays as an offline cache.
+    // =====================================================================
+    const FB_CONFIG = {
+      apiKey: "AIzaSyCn-INjtwiFoS66VXAADfVLLAqmjJOyksc",
+      authDomain: "qtodo-syn.firebaseapp.com",
+      projectId: "qtodo-syn",
+      storageBucket: "qtodo-syn.firebasestorage.app",
+      messagingSenderId: "663058774385",
+      appId: "1:663058774385:web:a2972f2eb032c8cc4d5ed0"
+    };
+    let cloudApp, cloudAuth, cloudDb, googleProvider = null;
+    let cloudReady = false;
+    try {
+      if (typeof firebase !== 'undefined') {
+        try { cloudApp = firebase.app('cloud-notes'); }
+        catch (e) { cloudApp = firebase.initializeApp(FB_CONFIG, 'cloud-notes'); }
+        cloudAuth = firebase.auth(cloudApp);
+        cloudDb = firebase.firestore(cloudApp);
+        cloudReady = true;
+        cloudAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch((e) => console.warn('setPersistence failed:', e));
+        googleProvider = new firebase.auth.GoogleAuthProvider();
+        googleProvider.setCustomParameters({ prompt: 'select_account' });
+      }
+    } catch (e) { console.warn('Cloud sync unavailable:', e); }
+
+    function pad(n) { return String(n).padStart(2, '0'); }
+    function ymd(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+    function showCalToast(msg) { showToast(msg); }
+
+    let cloudUser = null;
+    let entriesUnsub = null;
+    let nullUserTimer = null;
+    const NULL_USER_GRACE_MS = 1500;
+    let cloudPushTimer = null, cloudPushing = false, cloudPushAgain = false;
+    let cloudInitDone = false, cloudRenderDeferred = false;
+    let cloudSigs = {};
+    const OWNER_KEY = 'daybook_cloud_owner';
+    const initKey = (uid) => 'daybook_cloud_init_' + uid;
+    const sigsKey = (uid) => 'daybook_cloud_sigs_' + uid;
+
+    const syncStatusEl = document.getElementById('syncStatus');
+    const googleSignInBtn = document.getElementById('googleSignInBtn');
+    const userProfileEl = document.getElementById('userProfile');
+    const userAvatarEl = document.getElementById('userAvatar');
+    const userNameEl = document.getElementById('userName');
+    const signOutBtn = document.getElementById('signOutBtn');
+    const gcalConnectBtn = document.getElementById('gcalConnectBtn');
+
+    function setSyncStatus(state) {
+      if (!cloudReady) { syncStatusEl.textContent = '☁️ Cloud unavailable'; return; }
+      if (!cloudUser) { syncStatusEl.textContent = '☁️ Not signed in'; return; }
+      if (state === 'loading') syncStatusEl.textContent = '☁️ Loading…';
+      else if (state === 'pending') syncStatusEl.textContent = '🟡 Saving to cloud…';
+      else if (state === 'error') syncStatusEl.textContent = '🔴 Cloud error — retrying';
+      else {
+        const n = entries.filter(entryHasContent).length;
+        syncStatusEl.textContent = `🟢 Synced · ${n} entr${n === 1 ? 'y' : 'ies'}`;
+      }
+    }
+
+    function updateAuthUI() {
+      if (cloudUser) {
+        googleSignInBtn.style.display = 'none';
+        userProfileEl.style.display = 'flex';
+        userAvatarEl.src = cloudUser.photoURL || 'https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/default-avatar.png';
+        const full = cloudUser.displayName || cloudUser.email || 'User';
+        userNameEl.textContent = full.split(/[\s@]/)[0];
+        userNameEl.title = full;
+      } else {
+        googleSignInBtn.style.display = '';
+        userProfileEl.style.display = 'none';
+      }
+    }
+
+    // ---- change detection: compare each entry to what the cloud last had ----
+    function entrySig(e) {
+      return JSON.stringify([e.date, e.time, e.title, e.tags, e.savedAt,
+        (e.blocks || []).map(b => [b.id, b.text, b.indent || 0, b.bullet !== false, !!b.collapsed])]);
+    }
+    function loadSigs(uid) {
+      try { cloudSigs = JSON.parse(localStorage.getItem(sigsKey(uid)) || '{}') || {}; } catch (e) { cloudSigs = {}; }
+    }
+    function saveSigs() {
+      if (!cloudUser) return;
+      try { localStorage.setItem(sigsKey(cloudUser.uid), JSON.stringify(cloudSigs)); } catch (e) { /* ignore */ }
+    }
+    function saveLocalOnly() { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); }
+
+    function daybookDocRef() {
+      if (!cloudUser || !cloudDb) return null;
+      return cloudDb.collection('users').doc(cloudUser.uid).collection('daybook').doc('data');
+    }
+    function entriesColRef() { const d = daybookDocRef(); return d ? d.collection('entries') : null; }
+
+    function entryToDoc(e) {
+      return {
+        eid: e.id, date: e.date, time: e.time || '', title: e.title || '',
+        tags: e.tags || [], savedAt: e.savedAt || '', updatedAt: e.updatedAt || 0,
+        blocks: (e.blocks || []).map(b => ({ id: b.id, text: b.text || '', indent: b.indent || 0, bullet: b.bullet !== false, collapsed: !!b.collapsed }))
+      };
+    }
+    function docToEntry(doc) {
+      const d = doc.data();
+      const id = (d.eid !== undefined && d.eid !== null) ? d.eid : (isNaN(Number(doc.id)) ? doc.id : Number(doc.id));
+      return normalizeEntry(Object.assign({}, d, { id }));
+    }
+
+    // ---- push local changes up (debounced, batched) ----
+    function cloudPendingChanges() {
+      const upserts = [], seen = new Set();
+      entries.forEach(e => {
+        const id = String(e.id); seen.add(id);
+        if (cloudSigs[id] !== entrySig(e)) upserts.push(e);
+      });
+      const deletes = Object.keys(cloudSigs).filter(id => !seen.has(id));
+      return { upserts, deletes };
+    }
+    function scheduleCloudPush() {
+      if (!cloudUser || !cloudInitDone) return;
+      setSyncStatus('pending');
+      clearTimeout(cloudPushTimer);
+      cloudPushTimer = setTimeout(pushToCloud, 800);
+    }
+    async function pushToCloud() {
+      if (!cloudUser || !cloudInitDone) return;
+      if (cloudPushing) { cloudPushAgain = true; return; }
+      const col = entriesColRef();
+      if (!col) return;
+      const { upserts, deletes } = cloudPendingChanges();
+      if (!upserts.length && !deletes.length) { setSyncStatus('synced'); return; }
+      cloudPushing = true;
+      const uid = cloudUser.uid;
+      try {
+        const now = Date.now();
+        upserts.forEach(e => { e.updatedAt = now; });
+        saveLocalOnly();
+        const pushed = upserts.map(e => [String(e.id), entrySig(e)]);
+        const ops = upserts.map(e => ({ t: 'set', e })).concat(deletes.map(id => ({ t: 'del', id })));
+        for (let i = 0; i < ops.length; i += 400) {
+          const batch = cloudDb.batch();
+          ops.slice(i, i + 400).forEach(op => {
+            if (op.t === 'set') batch.set(col.doc(String(op.e.id)), entryToDoc(op.e));
+            else batch.delete(col.doc(op.id));
+          });
+          await batch.commit();
+        }
+        if (cloudUser && cloudUser.uid === uid) {
+          pushed.forEach(([id, sig]) => { cloudSigs[id] = sig; });
+          deletes.forEach(id => { delete cloudSigs[id]; });
+          saveSigs();
+          setSyncStatus('synced');
+        }
+      } catch (err) {
+        console.error('Cloud push failed:', err);
+        setSyncStatus('error');
+        clearTimeout(cloudPushTimer);
+        cloudPushTimer = setTimeout(pushToCloud, 10000);
+      } finally {
+        cloudPushing = false;
+        if (cloudPushAgain) { cloudPushAgain = false; scheduleCloudPush(); }
+      }
+    }
+
+    // ---- pull remote changes down ----
+    function cloudRerender() {
+      const ae = document.activeElement;
+      const typing = ae && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && ae.id !== 'searchInput') || ae.isContentEditable);
+      if (typing) { cloudRenderDeferred = true; return; }
+      cloudRenderDeferred = false;
+      renderCalendar();
+      renderFeed();
+    }
+    document.addEventListener('focusout', () => {
+      if (cloudRenderDeferred) setTimeout(cloudRerender, 200);
+    });
+
+    function applyCloudSnapshot(snap) {
+      const uid = cloudUser.uid;
+      const cloudMap = new Map();
+      snap.forEach(doc => { const ce = docToEntry(doc); cloudMap.set(String(ce.id), ce); });
+
+      // Local cache that belongs to a different Google account must not leak into this one.
+      const owner = localStorage.getItem(OWNER_KEY);
+      if (owner && owner !== uid) {
+        entries = [];
+        cloudSigs = {};
+        localStorage.removeItem(initKey(uid));
+        localStorage.removeItem(sigsKey(uid));
+      }
+      const firstTime = !localStorage.getItem(initKey(uid));
+      if (firstTime) cloudSigs = {};
+
+      const localById = new Map(entries.map(e => [String(e.id), e]));
+      const isSeed = (le) => SEEDED_DEFAULTS && (le.id === 1 || le.id === 2) && !le.updatedAt;
+      const dirty = new Set(), deletedLocal = new Set();
+
+      if (firstTime) {
+        // First sign-in on this device: merge. Local-only (or newer) entries go up.
+        localById.forEach((le, id) => {
+          if (isSeed(le)) return;
+          const ce = cloudMap.get(id);
+          if (!ce || (le.updatedAt || 0) > (ce.updatedAt || 0)) dirty.add(id);
+        });
+      } else {
+        localById.forEach((le, id) => { if (cloudSigs[id] !== entrySig(le)) dirty.add(id); });
+        Object.keys(cloudSigs).forEach(id => { if (!localById.has(id)) deletedLocal.add(id); });
+      }
+
+      const next = [];
+      let changed = false;
+      cloudMap.forEach((ce, id) => {
+        if (deletedLocal.has(id)) return;
+        const le = localById.get(id);
+        if (le && dirty.has(id)) { next.push(le); return; }
+        if (le) {
+          if (entrySig(le) !== entrySig(ce)) { Object.assign(le, ce); changed = true; }
+          else le.updatedAt = ce.updatedAt;
+          next.push(le);
+        } else {
+          next.push(ce);
+          changed = true;
+        }
+        cloudSigs[id] = entrySig(ce);
+      });
+      localById.forEach((le, id) => {
+        if (cloudMap.has(id)) return;
+        if (dirty.has(id)) next.push(le);
+        else changed = true; // removed on another device (or untouched sample data)
+      });
+
+      entries = next;
+      localStorage.setItem(OWNER_KEY, uid);
+      localStorage.setItem(initKey(uid), '1');
+      saveSigs();
+      saveLocalOnly();
+      cloudInitDone = true;
+      if (changed) cloudRerender();
+      setSyncStatus(snap.metadata.hasPendingWrites ? 'pending' : 'synced');
+      if (dirty.size || deletedLocal.size) scheduleCloudPush();
+    }
+
+    function subscribeToEntries() {
+      const col = entriesColRef();
+      if (!col) return;
+      stopCloudListener();
+      cloudInitDone = false;
+      loadSigs(cloudUser.uid);
+      entriesUnsub = col.onSnapshot((snap) => {
+        try { applyCloudSnapshot(snap); }
+        catch (err) { console.error('Snapshot error:', err); setSyncStatus('error'); }
+      }, (err) => {
+        console.error('Firestore listener error:', err);
+        setSyncStatus('error');
+        if (err && err.code === 'permission-denied') showToast('Cloud blocked: Firestore rules must allow users/{uid}/daybook');
+      });
+    }
+    function stopCloudListener() {
+      if (entriesUnsub) { entriesUnsub(); entriesUnsub = null; }
+      clearTimeout(cloudPushTimer);
+      cloudInitDone = false;
+    }
+
+    // ---- auth ----
+    googleSignInBtn.addEventListener('click', async () => {
+      if (!cloudReady) { alert("Cloud sync is unavailable right now (couldn't load Firebase). Check your connection and try again."); return; }
+      try { await cloudAuth.signInWithPopup(googleProvider); }
+      catch (e) {
+        const code = e && e.code ? e.code : '';
+        if (!['auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/popup-blocked'].includes(code)) {
+          alert('Sign-in failed: ' + (e.message || code));
+        }
+      }
+    });
+    signOutBtn.addEventListener('click', () => {
+      if (!cloudUser) return;
+      if (cloudInitDone) pushToCloud();
+      stopCloudListener();
+      if (nullUserTimer) { clearTimeout(nullUserTimer); nullUserTimer = null; }
+      cloudAuth.signOut().catch((e) => console.error('Sign-out error:', e));
+    });
+    if (cloudReady) {
+      cloudAuth.onAuthStateChanged((user) => {
+        if (user) {
+          if (nullUserTimer) { clearTimeout(nullUserTimer); nullUserTimer = null; }
+          const wasSignedOut = !cloudUser;
+          cloudUser = user;
+          updateAuthUI();
+          if (wasSignedOut) setSyncStatus('loading');
+          subscribeToEntries();
+        } else {
+          if (nullUserTimer) clearTimeout(nullUserTimer);
+          nullUserTimer = setTimeout(() => {
+            nullUserTimer = null;
+            cloudUser = null;
+            stopCloudListener();
+            updateAuthUI();
+            setSyncStatus();
+            setCalendarConnected(false);
+          }, NULL_USER_GRACE_MS);
+        }
+      });
+    }
+    updateAuthUI();
+    setSyncStatus();
+
+    // =====================================================================
+    // GOOGLE CALENDAR — send an entry to a dedicated "Daybook" calendar as an
+    // all-day event or a time block. Own OAuth token (Calendar scope), same
+    // client ID as the rest of the app suite. If this file is hosted on a
+    // different origin, add that origin to the OAuth client's "Authorized
+    // JavaScript origins" in Google Cloud Console.
+    // =====================================================================
+    const GCAL_SCOPE = 'https://www.googleapis.com/auth/calendar';
+    const GCAL_CALENDAR_NAME = 'Daybook';
+    const SEND_ICON = '📖';
+    const SEND_SOURCE = 'Sent from Daybook';
+    const SEND_COLOR_ID = '2';
+    const GCAL_CLIENT_ID = '663058774385-0209ekni5vchpbf9mr3rkofd369hrhr3.apps.googleusercontent.com';
+    function withSendFooter(text) { return (text ? text + '\n\n' : '') + '— ' + SEND_ICON + ' ' + SEND_SOURCE; }
+
+    let gcalAccessToken = null, gcalTokenObtainedAt = 0, gcalCalendarId = null, gcalCreatingCalendar = null, gcalCalendarIdVerifiedAt = 0;
+    let gisTokenClient = null, calendarReconnectPromise = null, silentReconnectResolvers = [];
+
+    function gcalTokenIsFresh() { return !!gcalAccessToken && (Date.now() - gcalTokenObtainedAt) < 50 * 60 * 1000; }
+    function setCalendarConnected(connected) {
+      gcalConnectBtn.textContent = connected ? '📅 Connected ✓' : '📅 Connect';
+      gcalConnectBtn.classList.toggle('connected', !!connected);
+    }
+    function initGisTokenClient() {
+      if (gisTokenClient) return gisTokenClient;
+      if (!window.google || !google.accounts || !google.accounts.oauth2) return null;
+      gisTokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: GCAL_CLIENT_ID,
+        scope: GCAL_SCOPE,
+        callback: (resp) => {
+          const resolvers = silentReconnectResolvers.splice(0);
+          if (resp && resp.access_token) {
+            gcalAccessToken = resp.access_token;
+            gcalTokenObtainedAt = Date.now();
+            setCalendarConnected(true);
+            resolvers.forEach(fn => fn(true));
+            if (resolvers.length === 0) showToast('📅 Calendar connected');
+          } else {
+            setCalendarConnected(false);
+            resolvers.forEach(fn => fn(false));
+            if (resolvers.length === 0) showToast('⚠️ Calendar connection failed');
+          }
+        },
+        error_callback: (err) => {
+          const resolvers = silentReconnectResolvers.splice(0);
+          resolvers.forEach(fn => fn(false));
+          if (err && (err.type === 'popup_closed' || err.type === 'popup_failed_to_open')) return;
+          console.warn('GIS token error:', err);
+          if (resolvers.length === 0) showToast('⚠️ Calendar connection failed');
+        },
+      });
+      return gisTokenClient;
+    }
+    function ensureCalendarConnected() {
+      if (gcalTokenIsFresh()) return Promise.resolve(true);
+      if (!cloudUser) return Promise.resolve(false);
+      if (calendarReconnectPromise) return calendarReconnectPromise;
+      const client = initGisTokenClient();
+      if (!client) return Promise.resolve(false);
+      calendarReconnectPromise = new Promise((resolve) => {
+        let settled = false;
+        const finish = (ok) => { if (settled) return; settled = true; calendarReconnectPromise = null; resolve(ok); };
+        silentReconnectResolvers.push(finish);
+        setTimeout(() => finish(gcalTokenIsFresh()), 8000);
+        try { client.requestAccessToken({ prompt: '' }); } catch (e) { finish(false); }
+      });
+      return calendarReconnectPromise;
+    }
+    gcalConnectBtn.addEventListener('click', () => {
+      if (!cloudReady) { showToast('Cloud sync is unavailable right now.'); return; }
+      if (!cloudUser) { showToast('Please sign in first, then connect Calendar.'); return; }
+      const client = initGisTokenClient();
+      if (!client) { showToast("Google's library hasn't loaded yet — try again in a moment."); return; }
+      client.requestAccessToken({ prompt: 'consent' });
+    });
+
+    async function gcalFetch(path, options) {
+      if (!gcalTokenIsFresh()) { setCalendarConnected(false); return null; }
+      let res;
+      try {
+        res = await fetch('https://www.googleapis.com/calendar/v3/' + path, Object.assign({
+          headers: Object.assign({ 'Authorization': 'Bearer ' + gcalAccessToken, 'Content-Type': 'application/json' }, (options && options.headers) || {}),
+        }, options || {}));
+      } catch (e) { console.warn('Calendar request failed:', e); return null; }
+      if (res.status === 401) { gcalAccessToken = null; setCalendarConnected(false); return null; }
+      return res;
+    }
+    async function findExistingCalendarId() {
+      const res = await gcalFetch('users/me/calendarList?maxResults=250');
+      if (!res || !res.ok) return null;
+      const list = await res.json();
+      const matches = ((list && list.items) || []).filter(c => (c.summaryOverride || c.summary) === GCAL_CALENDAR_NAME && c.accessRole === 'owner');
+      if (!matches.length) return null;
+      matches.sort((a, b) => a.id.localeCompare(b.id));
+      return matches[0].id;
+    }
+    async function calendarStillExists(id) {
+      if (!id) return false;
+      const res = await gcalFetch('calendars/' + encodeURIComponent(id));
+      return !!(res && res.ok);
+    }
+    async function ensureDaybookCalendarId() {
+      if (gcalCalendarId) {
+        if (Date.now() - gcalCalendarIdVerifiedAt < 5 * 60 * 1000) return gcalCalendarId;
+        if (await calendarStillExists(gcalCalendarId)) { gcalCalendarIdVerifiedAt = Date.now(); return gcalCalendarId; }
+        gcalCalendarId = null;
+      }
+      if (gcalCreatingCalendar) return gcalCreatingCalendar;
+      gcalCreatingCalendar = (async () => {
+        try {
+          const ref = daybookDocRef();
+          if (ref) {
+            const doc = await ref.get();
+            const savedId = doc.exists && doc.data().settings && doc.data().settings.calendarId;
+            if (savedId && await calendarStillExists(savedId)) {
+              gcalCalendarId = savedId; gcalCalendarIdVerifiedAt = Date.now(); return gcalCalendarId;
+            }
+          }
+          const foundId = await findExistingCalendarId();
+          if (foundId) {
+            gcalCalendarId = foundId; gcalCalendarIdVerifiedAt = Date.now();
+            if (ref) ref.set({ settings: { calendarId: foundId } }, { merge: true }).catch(() => {});
+            return gcalCalendarId;
+          }
+          const res = await gcalFetch('calendars', {
+            method: 'POST',
+            body: JSON.stringify({
+              summary: GCAL_CALENDAR_NAME,
+              description: 'Auto-created by the Daybook app to hold journal entries sent from it as events.',
+              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            }),
+          });
+          if (!res || !res.ok) return null;
+          const created = await res.json();
+          gcalCalendarId = created.id; gcalCalendarIdVerifiedAt = Date.now();
+          if (ref) ref.set({ settings: { calendarId: created.id } }, { merge: true }).catch(() => {});
+          return gcalCalendarId;
+        } finally { gcalCreatingCalendar = null; }
+      })();
+      return gcalCreatingCalendar;
+    }
+
+    // Event: title = entry title (or its first line); blocks become the description.
+    function gcalEventBody(entry, dateStr, timeOpts) {
+      const blocks = (entry.blocks || []).filter(b => (b.text || '').trim());
+      let title = (entry.title || '').trim();
+      let body = blocks;
+      if (!title) {
+        title = blocks.length ? blocks[0].text.trim().split('\n')[0] : '(untitled entry)';
+        body = blocks.slice(1);
+      }
+      const descLines = [];
+      body.forEach(b => {
+        const ind = '  '.repeat(b.indent || 0);
+        const lines = String(b.text).split('\n');
+        descLines.push(ind + (b.bullet !== false ? '• ' : '') + lines[0]);
+        lines.slice(1).forEach(l => descLines.push(ind + (b.bullet !== false ? '  ' : '') + l));
+      });
+      if (entry.tags && entry.tags.length) {
+        if (descLines.length) descLines.push('');
+        descLines.push('Tags: ' + entry.tags.map(t => '#' + t).join(' '));
+      }
+      const nextDay = new Date(dateStr + 'T00:00:00');
+      nextDay.setDate(nextDay.getDate() + 1);
+      const nextDayStr = ymd(nextDay);
+      const base = { summary: SEND_ICON + ' ' + title, colorId: SEND_COLOR_ID, description: withSendFooter(descLines.join('\n')) };
+      if (timeOpts && timeOpts.start) {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const [sh, sm] = timeOpts.start.split(':').map(Number);
+        const startD = new Date(dateStr + 'T00:00:00');
+        startD.setHours(sh || 0, sm || 0, 0, 0);
+        const endD = new Date(startD.getTime() + (timeOpts.durationMin || 30) * 60000);
+        const local = (d) => `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+        return Object.assign(base, { start: { dateTime: local(startD), timeZone: tz }, end: { dateTime: local(endD), timeZone: tz } });
+      }
+      return Object.assign(base, { start: { date: dateStr }, end: { date: nextDayStr } });
+    }
+
+    // ---- Send-to-Calendar dialog: account + day + all-day / time block ----
+    const calSendBackdrop = document.getElementById('calSendBackdrop');
+    const calSendNoteEl = document.getElementById('calSendNote');
+    const calSendBodyEl = document.getElementById('calSendBody');
+    const CALSEND_PREF_KEY = 'daybook_calSendPrefs';
+    const ALTCAL_ACCT_KEY = 'daybook_calAltAccount';
+    let calSend = null;
+    let altCalClient = null, altCalToken = null, altCalTokenAt = 0, altCalResolver = null, altCalEmail = '';
+    try { altCalEmail = localStorage.getItem(ALTCAL_ACCT_KEY) || ''; } catch (e) { /* ignore */ }
+
+    function loadCalSendPrefs() { try { return JSON.parse(localStorage.getItem(CALSEND_PREF_KEY) || '{}') || {}; } catch (e) { return {}; } }
+    function saveCalSendPrefs() {
+      if (!calSend) return;
+      try { localStorage.setItem(CALSEND_PREF_KEY, JSON.stringify({ mode: calSend.mode, allDay: calSend.allDay, dur: calSend.dur })); } catch (e) { /* ignore */ }
+    }
+    function altCalFresh() { return !!altCalToken && (Date.now() - altCalTokenAt) < 50 * 60 * 1000; }
+    function initAltCalClient() {
+      if (altCalClient) return altCalClient;
+      if (!window.google || !google.accounts || !google.accounts.oauth2) return null;
+      altCalClient = google.accounts.oauth2.initTokenClient({
+        client_id: GCAL_CLIENT_ID,
+        scope: GCAL_SCOPE + ' https://www.googleapis.com/auth/userinfo.email',
+        callback: async (resp) => {
+          const done = altCalResolver; altCalResolver = null;
+          if (resp && resp.access_token) {
+            altCalToken = resp.access_token; altCalTokenAt = Date.now();
+            try {
+              const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { 'Authorization': 'Bearer ' + altCalToken } });
+              if (r.ok) {
+                const j = await r.json();
+                if (j && j.email) { altCalEmail = j.email; try { localStorage.setItem(ALTCAL_ACCT_KEY, altCalEmail); } catch (e) { /* ignore */ } }
+              }
+            } catch (e) { /* display only */ }
+            if (done) done(true);
+          } else if (done) done(false);
+        },
+        error_callback: () => { const done = altCalResolver; altCalResolver = null; if (done) done(false); },
+      });
+      return altCalClient;
+    }
+    // Must be called straight from a click, otherwise the Google popup is blocked.
+    function requestAltCalToken(forceChoose) {
+      return new Promise((resolve) => {
+        const client = initAltCalClient();
+        if (!client) { resolve(false); return; }
+        altCalResolver = resolve;
+        setTimeout(() => { if (altCalResolver === resolve) { altCalResolver = null; resolve(false); } }, 120000);
+        const cfg = (forceChoose || !altCalEmail) ? { prompt: 'select_account' } : { prompt: '', hint: altCalEmail };
+        try { client.requestAccessToken(cfg); } catch (e) { altCalResolver = null; resolve(false); }
+      });
+    }
+    async function altCalFetch(path, options) {
+      if (!altCalFresh()) return null;
+      let res;
+      try {
+        res = await fetch('https://www.googleapis.com/calendar/v3/' + path, Object.assign({
+          headers: { 'Authorization': 'Bearer ' + altCalToken, 'Content-Type': 'application/json' },
+        }, options || {}));
+      } catch (e) { console.warn('Calendar request failed:', e); return null; }
+      if (res.status === 401) { altCalToken = null; return null; }
+      return res;
+    }
+    async function ensureAltCalendarId() {
+      const key = 'daybook_altCal_' + altCalEmail;
+      let id = '';
+      try { id = localStorage.getItem(key) || ''; } catch (e) { /* ignore */ }
+      if (id) { const ok = await altCalFetch('calendars/' + encodeURIComponent(id)); if (ok && ok.ok) return id; }
+      const list = await altCalFetch('users/me/calendarList?maxResults=250');
+      if (list && list.ok) {
+        const j = await list.json();
+        const m = ((j && j.items) || []).filter(c => (c.summaryOverride || c.summary) === GCAL_CALENDAR_NAME && c.accessRole === 'owner').sort((a, b) => a.id.localeCompare(b.id))[0];
+        if (m) { try { localStorage.setItem(key, m.id); } catch (e) { /* ignore */ } return m.id; }
+      }
+      const res = await altCalFetch('calendars', {
+        method: 'POST',
+        body: JSON.stringify({ summary: GCAL_CALENDAR_NAME, description: 'Auto-created by the Daybook app to hold journal entries sent from it as events.', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      });
+      if (!res || !res.ok) return null;
+      const created = await res.json();
+      try { localStorage.setItem(key, created.id); } catch (e) { /* ignore */ }
+      return created.id;
+    }
+
+    function csTimeToMin(t) { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); }
+    function csFmtMin(total) { const t = ((total % 1440) + 1440) % 1440; return pad(Math.floor(t / 60)) + ':' + pad(t % 60); }
+    function entryTimeToHHMM(t) {
+      const m = String(t || '').match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+      if (!m) return '09:00';
+      let h = +m[1]; const ap = (m[3] || '').toUpperCase();
+      if (ap === 'PM' && h < 12) h += 12;
+      if (ap === 'AM' && h === 12) h = 0;
+      return pad(h) + ':' + m[2];
+    }
+    function csSummaryText() {
+      const s = calSend;
+      const d = new Date(s.date + 'T00:00:00');
+      const dayLabel = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+      if (s.allDay) return '📅 ' + dayLabel + ' · all day';
+      const startMin = csTimeToMin(s.start), endMin = startMin + s.dur;
+      const durLabel = s.dur >= 60 ? ((s.dur / 60) % 1 === 0 ? (s.dur / 60) + ' h' : (s.dur / 60).toFixed(1) + ' h') : s.dur + ' min';
+      return '⏱ ' + dayLabel + ' · ' + s.start + ' – ' + csFmtMin(endMin) + (endMin >= 1440 ? ' (+1 day)' : '') + ' (' + durLabel + ')';
+    }
+    function renderCalSendAccount() {
+      const el = document.getElementById('csAcct');
+      if (!el || !calSend) return;
+      el.innerHTML = `
+        <label class="cs-radio"><input type="radio" name="csAcctRadio" value="default" ${calSend.mode === 'default' ? 'checked' : ''}>
+          <span>The connected account <span style="color:#8fa39b">(behind “Connect” — default)</span></span></label>
+        <label class="cs-radio"><input type="radio" name="csAcctRadio" value="other" ${calSend.mode === 'other' ? 'checked' : ''}>
+          <span>Another Google account: <b>${altCalEmail ? escapeHtml(altCalEmail) : 'not chosen yet'}</b></span></label>
+        <button type="button" class="cs-link" data-cs="choose">👤 ${altCalEmail ? 'Choose a different account…' : 'Choose account…'}</button>`;
+    }
+    function updateCalSendSummary() {
+      const el = document.getElementById('csSummary');
+      if (el && calSend) el.textContent = csSummaryText();
+      document.querySelectorAll('.cs-chip[data-cs-date]').forEach(b => b.classList.toggle('on', b.dataset.csDate === calSend.date));
+    }
+    function openCalSendModal(entryId) {
+      const entry = entries.find(e => e.id === entryId);
+      if (!entry) return;
+      if (!cloudUser) { showToast('Please sign in first, then connect Calendar.'); return; }
+      const prefs = loadCalSendPrefs();
+      const today = ymd(new Date());
+      const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+      calSend = {
+        entryId,
+        mode: prefs.mode === 'other' ? 'other' : 'default',
+        allDay: prefs.allDay === true,
+        dur: [15, 30, 45, 60, 90, 120, 180, 240].includes(prefs.dur) ? prefs.dur : 30,
+        date: entry.date || today,
+        start: entryTimeToHHMM(entry.time),
+      };
+      const preview = (entry.title || '').trim() || ((entry.blocks || []).find(b => (b.text || '').trim()) || {}).text || '';
+      calSendNoteEl.textContent = preview || '(untitled entry)';
+      const durOpts = [[15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '1 hour'], [90, '1.5 hours'], [120, '2 hours'], [180, '3 hours'], [240, '4 hours']]
+        .map(([v, l]) => `<option value="${v}" ${v === calSend.dur ? 'selected' : ''}>${l}</option>`).join('');
+      calSendBodyEl.innerHTML = `
+        <div class="cs-section"><div class="cs-label">Google account</div><div id="csAcct"></div></div>
+        <div class="cs-section"><div class="cs-label">Day</div>
+          <div class="cs-chips">
+            <button type="button" class="cs-chip" data-cs-date="${entry.date}">Entry day</button>
+            <button type="button" class="cs-chip" data-cs-date="${today}">Today</button>
+            <button type="button" class="cs-chip" data-cs-date="${ymd(tomorrow)}">Tomorrow</button>
+          </div>
+          <div class="cs-row"><input type="date" id="csDate" value="${calSend.date}"></div>
+        </div>
+        <div class="cs-section"><div class="cs-label">Time block</div>
+          <label class="cs-radio"><input type="checkbox" id="csAllDay" ${calSend.allDay ? 'checked' : ''}> <span>All-day event (no time block)</span></label>
+          <div class="cs-row">
+            <label>Start</label>
+            <input type="time" id="csStart" value="${calSend.start}" step="300" ${calSend.allDay ? 'disabled' : ''}>
+            <label>for</label>
+            <select id="csDur" ${calSend.allDay ? 'disabled' : ''}>${durOpts}</select>
+          </div>
+        </div>
+        <div class="cs-summary" id="csSummary"></div>
+        <button type="button" class="cs-btn primary" data-cs="send">📅 Add to Calendar</button>
+        <button type="button" class="cs-cancel" data-cs="cancel">Cancel</button>`;
+      renderCalSendAccount();
+      updateCalSendSummary();
+      calSendBackdrop.classList.add('open');
+    }
+    function closeCalSendModal() { calSendBackdrop.classList.remove('open'); calSend = null; }
+
+    calSendBodyEl.addEventListener('change', (e) => {
+      if (!calSend) return;
+      const t = e.target;
+      if (t.name === 'csAcctRadio') { calSend.mode = t.value; saveCalSendPrefs(); return; }
+      if (t.id === 'csAllDay') {
+        calSend.allDay = t.checked;
+        document.getElementById('csStart').disabled = t.checked;
+        document.getElementById('csDur').disabled = t.checked;
+        saveCalSendPrefs();
+      } else if (t.id === 'csDate') { if (t.value) calSend.date = t.value; }
+      else if (t.id === 'csStart') { if (t.value) calSend.start = t.value; }
+      else if (t.id === 'csDur') { calSend.dur = Number(t.value) || 30; saveCalSendPrefs(); }
+      updateCalSendSummary();
+    });
+    calSendBodyEl.addEventListener('input', (e) => {
+      if (calSend && e.target.id === 'csStart' && e.target.value) { calSend.start = e.target.value; updateCalSendSummary(); }
+    });
+    calSendBodyEl.addEventListener('click', async (e) => {
+      if (!calSend) return;
+      const chip = e.target.closest('[data-cs-date]');
+      if (chip) { calSend.date = chip.dataset.csDate; document.getElementById('csDate').value = calSend.date; updateCalSendSummary(); return; }
+      const btn = e.target.closest('[data-cs]');
+      if (!btn) return;
+      const k = btn.dataset.cs;
+      if (k === 'cancel') { closeCalSendModal(); return; }
+      if (k === 'choose') {
+        const ok = await requestAltCalToken(true);
+        if (ok && calSend) { calSend.mode = 'other'; saveCalSendPrefs(); renderCalSendAccount(); }
+        else if (!ok) showToast('⚠️ No account chosen');
+        return;
+      }
+      if (k === 'send') sendFromCalSendModal();
+    });
+    calSendBackdrop.addEventListener('click', (e) => { if (e.target === calSendBackdrop) closeCalSendModal(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && calSendBackdrop.classList.contains('open')) closeCalSendModal(); });
+
+    async function sendFromCalSendModal() {
+      const st = calSend;
+      if (!st) return;
+      const entry = entries.find(e => e.id === st.entryId);
+      if (!entry) { closeCalSendModal(); return; }
+      if (!st.date) { showToast('Pick a day first.'); return; }
+      if (!st.allDay && !st.start) { showToast('Pick a start time (or tick All-day).'); return; }
+      const body = gcalEventBody(entry, st.date, st.allDay ? null : { start: st.start, durationMin: st.dur });
+      const summary = csSummaryText().replace(/^[^ ]+ /, '');
+      saveCalSendPrefs();
+      if (st.mode === 'other') {
+        if (!altCalFresh()) {
+          showToast('🔑 Choose the Google account for Calendar…');
+          const ok = await requestAltCalToken(false);
+          if (!ok) { showToast('⚠️ Calendar not connected — try again and allow access'); return; }
+        }
+        closeCalSendModal();
+        showToast('📤 Sending to Calendar…');
+        const calId = await ensureAltCalendarId();
+        if (!calId) { showToast('⚠️ Could not open the “' + GCAL_CALENDAR_NAME + '” calendar in ' + (altCalEmail || 'that account')); return; }
+        const res = await altCalFetch('calendars/' + encodeURIComponent(calId) + '/events', { method: 'POST', body: JSON.stringify(body) });
+        showToast(res && res.ok ? '✅ Added to ' + (altCalEmail || 'Calendar') + ' · ' + summary : '⚠️ Calendar sync failed' + (res ? ' (' + res.status + ')' : ''));
+        return;
+      }
+      if (!cloudReady) { showToast('Cloud sync is unavailable right now.'); return; }
+      if (!cloudUser) { showToast('Please sign in first, then connect Calendar.'); return; }
+      closeCalSendModal();
+      showToast('📤 Sending to Calendar…');
+      const connected = await ensureCalendarConnected();
+      if (!connected) { showToast('⚠️ Calendar not connected — click “Connect” first'); return; }
+      const calendarId = await ensureDaybookCalendarId();
+      if (!calendarId) { showToast('⚠️ Calendar sync failed'); return; }
+      try {
+        const res = await gcalFetch('calendars/' + encodeURIComponent(calendarId) + '/events', { method: 'POST', body: JSON.stringify(body) });
+        showToast(res && res.ok ? '✅ Added to Calendar · ' + summary : '⚠️ Calendar sync failed');
+      } catch (e) {
+        console.warn('Send to calendar failed:', e);
+        showToast('⚠️ Calendar sync failed');
+      }
+    }
+
+    // Focus-editor button: save the entry first, then send it.
+    document.getElementById('calEditorBtn').addEventListener('click', () => {
+      saveEditorEntry(false);
+      if (editingEntryId) openCalSendModal(editingEntryId);
+    });
+
+    // Init
+    renderCalendar();
+    renderFeed();
+  </script>
+</body>
+</html>
