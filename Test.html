@@ -631,6 +631,22 @@
     #selBar .sb-hint { color: #9ca3af; font-size: 12px; margin-right: 4px; }
     @media (max-width: 700px) { #selBar .sb-hint { display: none; } }
     .board-card.sel, .task-item.sel { outline: 2px solid #111827; outline-offset: 1px; box-shadow: 0 0 0 4px rgba(102,126,234,0.45); }
+
+    #selBar { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 12px 8px 14px; max-width: min(92vw, 640px); transition: background .2s; }
+    #selBar .sb-row { display: flex; align-items: center; gap: 8px; }
+    #selBar .sb-row .sb-count { font-weight: 700; }
+    #selBar .sb-tip { font-size: 12px; color: #d1d5db; line-height: 1.35; }
+    #selBar .sb-tip kbd { background: #374151; border-radius: 4px; padding: 0 5px; font-family: inherit; font-size: 11px; border: 1px solid #4b5563; }
+    #selBar.copied { background: #14532d; }
+    #selBar.copied .sb-tip { color: #bbf7d0; font-weight: 600; }
+    #selBar.armed { background: #1e3a8a; }
+    #selBar.armed .sb-tip { color: #bfdbfe; font-weight: 600; }
+    #selBar button.pasteBtn { background: #16a34a; } #selBar button.pasteBtn:hover { background: #15803d; }
+    #selBar.armed button.pasteBtn { background: #2563eb; }
+    @keyframes pastePulse { 0%,100% { box-shadow: 0 0 0 0 rgba(74,222,128,.7); } 50% { box-shadow: 0 0 0 7px rgba(74,222,128,0); } }
+    #selBar.copied button.pasteBtn { animation: pastePulse 1.4s ease-in-out infinite; }
+    #pasteTip { position: fixed; z-index: 3500; pointer-events: none; display: none; background: #111827; color: #fff; font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.3); white-space: nowrap; }
+    #pasteTip.show { display: block; }
   </style>
 </head>
 <body>
@@ -1297,6 +1313,8 @@
   const MOD = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl';
   const selected = new Map();   // key -> snapshot of the selected item
   let clipboard = [];           // snapshots that were copied
+  let copiedSig = '';           // which selection was copied (to show the 'copied' hint only while it is still selected)
+  let pasteArmed = false;       // 'Paste' button pressed: every click on the calendar pastes until Done / Esc
   let pasting = false;
 
   function itemKey(kind, raw) {
@@ -1338,11 +1356,32 @@
       : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(sn.calId)}/events/${encodeURIComponent(sn.id)}`;
   }
   const snapEditable = sn => sn.kind === 'task' || canEditCalendar(sn.calId);
+  const selSig = () => [...selected.keys()].sort().join('|');
+  function setPasteArmed(on) {
+    pasteArmed = !!on && clipboard.length > 0;
+    document.body.classList.toggle('paste-ready', pasteArmed || pasteModifierDown);
+    if (!pasteArmed) byId('pasteTip').classList.remove('show');
+    updateSelBar();
+  }
   function updateSelBar() {
     const bar = byId('selBar');
     if (!bar) return;
-    bar.classList.toggle('show', selected.size > 1 || (selected.size === 1 && !(itemModalState)));
-    byId('sbCount').textContent = selected.size + ' selected';
+    const copied = clipboard.length > 0 && selected.size > 0 && selSig() === copiedSig;
+    bar.classList.toggle('show', pasteArmed || selected.size > 1 || (selected.size === 1 && !itemModalState));
+    bar.classList.toggle('armed', pasteArmed);
+    bar.classList.toggle('copied', copied && !pasteArmed);
+    const n = clipboard.length, items = n + ' item' + (n > 1 ? 's' : '');
+    byId('sbCount').textContent = pasteArmed ? `📋 ${items} ready to paste` : (selected.size + ' selected');
+    byId('sbPaste').style.display = n ? '' : 'none';
+    byId('sbPaste').textContent = pasteArmed ? '✔ Done pasting' : '📋 Paste…';
+    byId('sbCopy').style.display = pasteArmed ? 'none' : '';
+    byId('sbDel').style.display = pasteArmed ? 'none' : '';
+    byId('sbClear').style.display = pasteArmed ? 'none' : '';
+    let tip;
+    if (pasteArmed) tip = `Click a day or time to paste. Press <kbd>Esc</kbd> when done.`;
+    else if (copied) tip = `✓ Copied ${items}. <b>Next:</b> press <b>Paste…</b>, then click a day or time.`;
+    else tip = `Drag to move · <b>Copy</b> to duplicate · <kbd>Delete</kbd> to remove · double-click to edit`;
+    byId('sbTip').innerHTML = tip;
   }
   async function deleteSelection() {
     const all = [...selected.values()];
@@ -1364,9 +1403,30 @@
   function initSelBar() {
     const bar = document.createElement('div');
     bar.id = 'selBar';
-    bar.innerHTML = `<span id="sbCount"></span><span class="sb-hint">Shift+click adds more</span><button id="sbCopy">Copy</button><button id="sbDel" class="danger">Delete</button><button id="sbClear">✕</button>`;
+    bar.innerHTML = `<div class="sb-row"><span class="sb-count" id="sbCount"></span><span style="flex:1"></span><button id="sbCopy">Copy</button><button id="sbPaste" class="pasteBtn" style="display:none"></button><button id="sbDel" class="danger">Delete</button><button id="sbClear" title="Clear selection">✕</button></div><div class="sb-tip" id="sbTip"></div>`;
     document.body.appendChild(bar);
+    const tip = document.createElement('div'); tip.id = 'pasteTip'; document.body.appendChild(tip);
     byId('sbCopy').addEventListener('click', () => copySelection());
+    byId('sbPaste').addEventListener('click', () => setPasteArmed(!pasteArmed));
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && pasteArmed) { e.preventDefault(); e.stopPropagation(); setPasteArmed(false); } }, true);
+    // a small label that follows the pointer while pasting: where exactly the items will land
+    document.addEventListener('mousemove', e => {
+      const t = byId('pasteTip');
+      if (!clipboard.length || !(pasteArmed || e.metaKey || e.ctrlKey)) { t.classList.remove('show'); return; }
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      const col = under && under.closest('.day-column'), cell = under && under.closest('.allday-cell, .month-day');
+      let where = '';
+      if (col) {
+        const y = e.clientY - col.getBoundingClientRect().top;
+        const m = Math.max(0, Math.min(95, Math.floor((y / 50) * 4))) * 15;
+        where = ` → ${pdk(col.dataset.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} ${fmtMin(m)}`;
+      } else if (cell) where = ` → ${pdk(cell.dataset.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}`;
+      else { t.classList.remove('show'); return; }
+      t.textContent = `📋 Paste ${clipboard.length}${where}`;
+      t.style.left = (e.clientX + 14) + 'px'; t.style.top = (e.clientY + 16) + 'px';
+      t.classList.add('show');
+    });
+    document.addEventListener('keyup', e => { if (e.key === 'Meta' || e.key === 'Control') { if (!pasteArmed) byId('pasteTip').classList.remove('show'); } });
     byId('sbDel').addEventListener('click', deleteSelection);
     byId('sbClear').addEventListener('click', clearSelection);
     document.addEventListener('keydown', e => {
@@ -1393,8 +1453,10 @@
   function copySelection() {
     if (!selected.size) return 0;
     clipboard = [...selected.values()].map(x => ({ ...x }));
-    document.body.classList.toggle('paste-ready', pasteModifierDown);
-    showToast(`Copied ${clipboard.length} item${clipboard.length > 1 ? 's' : ''} — ${MOD}+click on the calendar to paste`);
+    copiedSig = selSig();
+    document.body.classList.toggle('paste-ready', pasteModifierDown || pasteArmed);
+    updateSelBar();
+    showToast(`Copied ${clipboard.length} item${clipboard.length > 1 ? 's' : ''}`);
     return clipboard.length;
   }
 
@@ -1491,7 +1553,7 @@
     const cell = el.closest('.allday-cell, .month-day');
     return cell ? { date: cell.dataset.date, minute: null } : null;
   }
-  const isPasteClick = e => e.metaKey || e.ctrlKey;
+  const isPasteClick = e => e.metaKey || e.ctrlKey || pasteArmed;
 
   let pasteModifierDown = false;
   function initCopyPaste() {
@@ -2384,7 +2446,7 @@
       const resizable = movable && el.classList.contains('time-event') && it0.kind === 'event' && !it0.raw.allDay && isSameDay(it0.raw.startDt, it0.raw.endDt);
       if (resizable) el.insertAdjacentHTML('beforeend', '<div class="rz rz-top"></div><div class="rz rz-bot"></div>');
       el.addEventListener('mousedown', e => {
-        if (e.shiftKey || e.metaKey || e.ctrlKey) { e.preventDefault(); return; }   // no text selection while multi-selecting
+        if (e.shiftKey || e.metaKey || e.ctrlKey || pasteArmed) { e.preventDefault(); return; }   // no text selection while multi-selecting / pasting
         if (e.button !== 0 || e.altKey || !movable) return;
         const item = renderedItems[+el.dataset.item];
         if (!item) return;
@@ -2410,7 +2472,7 @@
       });
       el.addEventListener('dblclick', e => {                              // double click: open it for viewing / editing
         e.stopPropagation();
-        if (e.shiftKey || e.metaKey || e.ctrlKey) return;
+        if (e.shiftKey || e.metaKey || e.ctrlKey || pasteArmed) return;
         const item = renderedItems[+el.dataset.item];
         if (!item) return;
         const sel = window.getSelection && window.getSelection(); if (sel) sel.removeAllRanges();
@@ -2490,7 +2552,7 @@
         if (!e.shiftKey && selected.size) clearSelection();                  // single click on an empty spot: deselect
       });
       cell.addEventListener('dblclick', e => {                                // double click: new event on that day
-        if (e.shiftKey || e.metaKey || e.ctrlKey || e.target.closest('[data-item], [data-goto]')) return;
+        if (e.shiftKey || e.metaKey || e.ctrlKey || pasteArmed || e.target.closest('[data-item], [data-goto]')) return;
         openItemModal({ date: cell.dataset.date });
       });
     });
@@ -2599,7 +2661,7 @@
         if (!e.shiftKey && selected.size) clearSelection();                  // single click on an empty spot: deselect
       });
       col.addEventListener('dblclick', e => {                                 // double click: new 1-hour event at that time
-        if (e.shiftKey || e.metaKey || e.ctrlKey || e.target.closest('[data-item]')) return;
+        if (e.shiftKey || e.metaKey || e.ctrlKey || pasteArmed || e.target.closest('[data-item]')) return;
         const y = e.clientY - col.getBoundingClientRect().top;
         const hour = Math.max(0, Math.min(23, Math.floor(y / 50)));
         openItemModal({ date: col.dataset.date, hour });
@@ -2613,7 +2675,7 @@
         if (!e.shiftKey && selected.size) clearSelection();
       });
       cell.addEventListener('dblclick', e => {                                // double click: new all-day event
-        if (e.shiftKey || e.metaKey || e.ctrlKey || e.target.closest('[data-item]')) return;
+        if (e.shiftKey || e.metaKey || e.ctrlKey || pasteArmed || e.target.closest('[data-item]')) return;
         openItemModal({ date: cell.dataset.date, allDay: true });
       });
     });
@@ -2627,7 +2689,7 @@
 
   function attachTimeDrag(col) {
     col.addEventListener('mousedown', e => {
-      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.target.closest('[data-item]')) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || pasteArmed || e.target.closest('[data-item]')) return;
       const slotAt = y => Math.max(0, Math.min(95, Math.floor(((y - col.getBoundingClientRect().top) / 50) * 4)));   // 96 slots of 15 min
       const startY = e.clientY;
       const s0 = slotAt(startY);
@@ -2669,7 +2731,7 @@
   function attachRangeSelect(root, selector) {
     const cells = [...root.querySelectorAll(selector)];
     cells.forEach(cell => cell.addEventListener('mousedown', e => {
-      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.target.closest('[data-item], [data-goto]')) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || pasteArmed || e.target.closest('[data-item], [data-goto]')) return;
       const startKey = cell.dataset.date;
       let endKey = startKey;
       const paint = () => {
