@@ -5601,7 +5601,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.15 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.16 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -10190,6 +10190,127 @@ function insertNewCheckboxLine(currentLine) {
                 }, 1000);
                 document.addEventListener('visibilitychange', function () { if (!document.hidden) window.__wkRemindersScan(false); });
                 setInterval(function () { window.__wkRemindersScan(false); }, 30 * 60 * 1000);
+            })();
+
+            // ---- 📆 Month calendar: week numbers (W52) + day shortcuts ----
+            (function () {
+                const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'], DN = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+                const TITLE_RE = /^\s*([A-Z][a-z]{2})\s+(\d{1,2})\s+([A-Z][a-z]{2})\s*$/;
+                const css = document.createElement('style');
+                css.textContent = '#calFab{position:fixed;right:18px;bottom:78px;z-index:3500;width:46px;height:46px;border-radius:50%;border:none;background:#2f7d5b;color:#fff;font-size:20px;line-height:46px;text-align:center;cursor:pointer;padding:0;box-shadow:0 3px 12px rgba(0,0,0,.3);opacity:.85}#calFab:hover{opacity:1}' +
+                    '#calPanel{position:fixed;right:18px;bottom:132px;z-index:3500;width:300px;max-width:calc(100vw - 24px);background:#fff;color:#222;border:1px solid #ccc;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.3);padding:10px;font:13px -apple-system,Segoe UI,Arial,sans-serif;display:none}#calPanel.show{display:block}' +
+                    '#calPanel .ch{display:flex;align-items:center;gap:6px;margin-bottom:6px}#calPanel .ch b{flex:1;text-align:center}' +
+                    '#calPanel button{font:inherit;background:#f1f3f6;color:#222;border:1px solid #d5d9e0;border-radius:6px;padding:2px 8px;cursor:pointer}' +
+                    '#calGrid{display:grid;grid-template-columns:38px repeat(7,1fr);gap:2px;text-align:center}' +
+                    '#calGrid .h{font-size:11px;color:#888;padding:2px 0}' +
+                    '#calGrid .w{background:#eef1f6;color:#44506a;border:none;border-radius:5px;padding:5px 0;font-size:11px;font-weight:600;cursor:pointer}#calGrid .w.has{background:#dbe6ff;color:#1a3fa0}#calGrid .w:hover{filter:brightness(.95)}' +
+                    '#calGrid .d{padding:5px 0;border-radius:5px;color:#aaa}#calGrid .d.in{color:#222}#calGrid .d.has{background:#ffe9a8;color:#5c4200;font-weight:700;cursor:pointer}#calGrid .d.has:hover{background:#ffdd75}#calGrid .d.today{outline:2px solid #3E63DD;outline-offset:-2px}' +
+                    '#calMsg{font-size:12px;color:#555;margin-top:6px;min-height:15px}#calPick{margin-top:6px;display:flex;flex-direction:column;gap:3px}#calPick button{text-align:left;font-size:12px}';
+                document.head.appendChild(css);
+                const fab = document.createElement('button'); fab.id = 'calFab'; fab.type = 'button'; fab.textContent = '📆'; fab.title = 'Month calendar — week plans & days';
+                const panel = document.createElement('div'); panel.id = 'calPanel';
+                panel.innerHTML = '<div class="ch"><button type="button" id="calPrev">‹</button><b id="calTitle"></b><button type="button" id="calNext">›</button><button type="button" id="calToday">Today</button></div><div id="calGrid"></div><div id="calPick"></div><div id="calMsg"></div>';
+                document.body.appendChild(fab); document.body.appendChild(panel);
+                const grid = panel.querySelector('#calGrid'), msg = panel.querySelector('#calMsg'), pick = panel.querySelector('#calPick');
+                let view = new Date(); view.setDate(1);
+                let index = {};   // projectId -> {name, titles:{ 'Dec 20 Sun':true }}
+                let indexing = false;
+                const ukey = function () { return 'wkCalIdx_' + (currentUser ? currentUser.uid : ''); };
+                function say(t) { msg.textContent = t || ''; }
+                function titlesFrom(list) { const o = {}; (list || []).forEach(function (t) { const m = TITLE_RE.exec(t || ''); if (m) o[m[1] + ' ' + (+m[2]) + ' ' + m[3]] = true; }); return o; }
+                function buildIndex() {
+                    if (indexing || !currentUser || !projectsCache.length) return Promise.resolve();
+                    indexing = true; say('Indexing projects…');
+                    let saved = {}; try { saved = JSON.parse(localStorage.getItem(ukey()) || '{}'); } catch (e) {}
+                    const next = {};
+                    return Promise.all(projectsCache.map(function (p) {
+                        const um = (typeof tsToMillis === 'function') ? tsToMillis(p.updatedAt) : 0;
+                        if (p.id === currentProjectId) { next[p.id] = { name: p.name, titles: titlesFrom(getLiveProjectCells().map(function (c) { return c.title; })), live: true }; return null; }
+                        if (saved[p.id] && saved[p.id].u === um && um) { next[p.id] = { name: p.name, titles: saved[p.id].titles, u: um }; return null; }
+                        return loadProjectDataForPicker(p.id).then(function (d) {
+                            next[p.id] = { name: p.name, titles: titlesFrom(getCellsFromProjectData(d).map(function (c) { return c.title; })), u: um };
+                        }).catch(function () { next[p.id] = saved[p.id] || { name: p.name, titles: {} }; });
+                    })).then(function () {
+                        index = next;
+                        const store = {}; Object.keys(next).forEach(function (id) { if (!next[id].live) store[id] = { u: next[id].u, titles: next[id].titles }; });
+                        try { localStorage.setItem(ukey(), JSON.stringify(store)); } catch (e) {}
+                        say('');
+                    }).catch(function () { say('Could not index projects'); }).then(function () { indexing = false; render(); });
+                }
+                function weekProjects(n) {
+                    const re = new RegExp('^\\s*week\\s*0*' + n + '(?!\\d)', 'i');
+                    return projectsCache.filter(function (p) { return re.test(p.name || ''); });
+                }
+                function key(d) { return MN[d.getMonth()] + ' ' + d.getDate() + ' ' + DN[d.getDay()]; }
+                function mondayOf(d) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
+                function projectsWithDay(k) { return Object.keys(index).filter(function (id) { return index[id].titles[k]; }); }
+                function render() {
+                    panel.querySelector('#calTitle').textContent = MN[view.getMonth()] + ' ' + view.getFullYear();
+                    let h = '<div class="h">Wk</div>' + ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(function (x) { return '<div class="h">' + x + '</div>'; }).join('');
+                    let d = mondayOf(view); const todayK = key(new Date());
+                    for (let r = 0; r < 6; r++) {
+                        const wk = getISOWeekNumber(d), mon = new Date(d), has = weekProjects(wk).length > 0;
+                        if (r > 0 && mon.getMonth() !== view.getMonth() && mon.getDate() > 7) break;
+                        h += '<button type="button" class="w' + (has ? ' has' : '') + '" data-wk="' + wk + '" data-mon="' + mon.getTime() + '" title="' + (has ? 'Open Week' + wk + ' plan' : 'No Week' + wk + ' project') + '">W' + wk + '</button>';
+                        for (let i = 0; i < 7; i++) {
+                            const k = key(d), inM = d.getMonth() === view.getMonth(), hit = projectsWithDay(k).length > 0;
+                            h += '<div class="d' + (inM ? ' in' : '') + (hit ? ' has' : '') + (k === todayK && d.toDateString() === new Date().toDateString() ? ' today' : '') + '" data-k="' + k + '" data-t="' + d.getTime() + '"' + (hit ? ' title="Go to the table “' + k + '”"' : '') + '>' + d.getDate() + '</div>';
+                            d.setDate(d.getDate() + 1);
+                        }
+                    }
+                    grid.innerHTML = h;
+                }
+                function flashTable(title) {
+                    let tries = 0;
+                    (function poll() {
+                        const el = [].slice.call(document.querySelectorAll('#tablesContainer .cell-title')).filter(function (e) { return e.textContent.trim() === title; })[0];
+                        if (el) {
+                            const box = el.closest('td') || el; box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            const old = box.style.boxShadow; box.style.transition = 'box-shadow .3s'; box.style.boxShadow = '0 0 0 4px #ffb300';
+                            setTimeout(function () { box.style.boxShadow = old; }, 1800);
+                        } else if (++tries < 40) setTimeout(poll, 150);
+                    })();
+                }
+                function openProject(id, title) {
+                    pick.innerHTML = '';
+                    if (id === currentProjectId) { if (title) flashTable(title); return; }
+                    window.switchProjectFromMenu(id);
+                    say('Opening ' + ((index[id] && index[id].name) || '') + '…');
+                    if (title) setTimeout(function () { flashTable(title); }, 500);
+                    setTimeout(function () { say(''); buildIndex(); }, 2500);
+                }
+                function choose(ids, title) {
+                    pick.innerHTML = ''; say('Several projects — choose one:');
+                    ids.forEach(function (id) {
+                        const b = document.createElement('button'); b.type = 'button'; b.textContent = (index[id] && index[id].name) || (projectsCache.filter(function (x) { return x.id === id; })[0] || {}).name || id;
+                        b.onclick = function () { openProject(id, title); }; pick.appendChild(b);
+                    });
+                }
+                grid.addEventListener('click', function (e) {
+                    const w = e.target.closest('.w'), dd = e.target.closest('.d.has');
+                    pick.innerHTML = ''; say('');
+                    if (w) {
+                        const wk = +w.dataset.wk, ps = weekProjects(wk);
+                        if (!ps.length) { say('No project named "Week' + wk + '…" yet.'); return; }
+                        if (ps.length === 1) openProject(ps[0].id, null); else choose(ps.map(function (x) { return x.id; }), null);
+                    } else if (dd) {
+                        const k = dd.dataset.k, ids = projectsWithDay(k), wk = getISOWeekNumber(new Date(+dd.dataset.t));
+                        const pref = ids.filter(function (id) { return weekProjects(wk).some(function (x) { return x.id === id; }); });
+                        const cand = pref.length ? pref : ids;
+                        if (cand.indexOf(currentProjectId) >= 0) openProject(currentProjectId, k);
+                        else if (cand.length === 1) openProject(cand[0], k); else choose(cand, k);
+                    }
+                });
+                panel.querySelector('#calPrev').onclick = function () { view.setMonth(view.getMonth() - 1); render(); };
+                panel.querySelector('#calNext').onclick = function () { view.setMonth(view.getMonth() + 1); render(); };
+                panel.querySelector('#calToday').onclick = function () { view = new Date(); view.setDate(1); render(); };
+                fab.addEventListener('click', function () {
+                    const on = !panel.classList.contains('show');
+                    panel.classList.toggle('show', on);
+                    if (on) { pick.innerHTML = ''; say(''); render(); buildIndex(); }
+                });
+                document.addEventListener('mousedown', function (e) { if (panel.classList.contains('show') && !panel.contains(e.target) && e.target !== fab) panel.classList.remove('show'); }, true);
+                window.__wkCalendarIndex = buildIndex;
             })();
 
             window.confirmDestPicker = function () {
