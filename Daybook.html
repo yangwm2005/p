@@ -734,7 +734,6 @@
         <span class="user-name" id="userName"></span>
         <button class="btn" id="signOutBtn" title="Sign out">Sign out</button>
       </div>
-      <button class="btn" id="recoverBtn" title="Recover missing notes from earlier cloud copy / local backup">♻️ Recover</button>
       <button class="btn" id="gcalConnectBtn" title="Connect Google Calendar">📅 Connect</button>
       <button class="btn" id="throwbackBtn">Throwback</button>
       <button class="btn" id="sortBtn">Latest ▼</button>
@@ -972,10 +971,11 @@
       }
     ]).map(normalizeEntry);
 
-    let selectedDate = '2026-12-19';
-    let currentYear = 2026;
-    let currentMonth = 11;
-    let pickerYear = 2026;
+    const _today = new Date();
+    let selectedDate = `${_today.getFullYear()}-${String(_today.getMonth() + 1).padStart(2, '0')}-${String(_today.getDate()).padStart(2, '0')}`;
+    let currentYear = _today.getFullYear();
+    let currentMonth = _today.getMonth();
+    let pickerYear = _today.getFullYear();
     let searchQuery = '';
     let sortDesc = true;
     let activeView = 'home';
@@ -2689,51 +2689,6 @@
       const day = new Date().toISOString().slice(0, 10);
       if (localStorage.getItem('daybook_last_daily') !== day) { backupLocalEntries('daily'); localStorage.setItem('daybook_last_daily', day); }
     } catch (e) { /* ignore */ }
-    function mergeRecovered(list) {
-      const have = new Set(entries.map(e => String(e.id)));
-      let n = 0;
-      list.forEach(e => {
-        const id = String(e.id);
-        if (have.has(id) || (pendingDeletes && pendingDeletes.has(id))) return;
-        entries.push(normalizeEntry(e)); have.add(id); n++;
-      });
-      if (n) { entries.sort((a, b) => Number(b.id) - Number(a.id)); saveEntries(); renderCalendar(); renderFeed(); }
-      return n;
-    }
-    // Notes that an earlier Daybook-v11 saved at users/{uid}/daybook/data/entries
-    async function recoverLegacyCloud(force) {
-      if (!cloudUser || !cloudDb) return 0;
-      const uid = cloudUser.uid, doneKey = 'daybook_legacy_done_' + uid;
-      if (!force && localStorage.getItem(doneKey)) return 0;
-      try {
-        const snap = await cloudDb.collection('users').doc(uid).collection('daybook').doc('data').collection('entries').get();
-        const list = []; snap.forEach(d => list.push(docToEntry(d)));
-        const n = mergeRecovered(list);
-        localStorage.setItem(doneKey, '1');
-        if (n) showToast(`♻️ Recovered ${n} entr${n === 1 ? 'y' : 'ies'} from your earlier cloud copy`);
-        else if (force) showToast('♻️ Nothing new in the earlier cloud copy (' + list.length + ' found)');
-        return n;
-      } catch (e) {
-        console.warn('Legacy recovery failed:', e);
-        if (force) showToast('⚠️ Could not read the earlier cloud copy: ' + (e.code || e.message));
-        return 0;
-      }
-    }
-    async function recoverNow() {
-      if (cloudUser) await recoverLegacyCloud(true);
-      const keys = Object.keys(localStorage).filter(k => k.startsWith(BACKUP_PREFIX)).sort().reverse();
-      for (const k of keys) {
-        let b; try { b = JSON.parse(localStorage.getItem(k)); } catch (e) { continue; }
-        const list = (b && b.entries) || [];
-        const have = new Set(entries.map(e => String(e.id)));
-        const missing = list.filter(e => !have.has(String(e.id)) && entryHasContent(e));
-        if (!missing.length) continue;
-        if (confirm(`Found a backup from ${new Date(Number(k.slice(BACKUP_PREFIX.length))).toLocaleString()} with ${missing.length} entries not in your list. Restore them?`)) {
-          showToast(`♻️ Restored ${mergeRecovered(missing)} entries`);
-        }
-        return;
-      }
-    }
     function saveLocalOnly() { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); }
 
     function daybookDocRef() {
@@ -2895,7 +2850,6 @@
       saveSigs();
       saveLocalOnly();
       cloudInitDone = true;
-      try { recoverLegacyCloud(false); } catch (e) { console.warn(e); }
       if (changed) cloudRerender();
       setSyncStatus(snap.metadata.hasPendingWrites ? 'pending' : 'synced');
       if (dirty.size || deletedLocal.size) scheduleCloudPush();
@@ -3033,7 +2987,6 @@
       });
       return calendarReconnectPromise;
     }
-    document.getElementById('recoverBtn').addEventListener('click', recoverNow);
     gcalConnectBtn.addEventListener('click', () => {
       if (!cloudReady) { showToast('Cloud sync is unavailable right now.'); return; }
       if (!cloudUser) { showToast('Please sign in first, then connect Calendar.'); return; }
