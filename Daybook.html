@@ -593,6 +593,11 @@
     .recent-more { background: none; border: none; font-family: inherit; font-size: 12px; color: var(--accent-dark); font-weight: 600; cursor: pointer; padding: 2px 0 0; }
     .recent-empty { font-size: 13px; color: var(--muted); padding: 6px 4px; }
 
+    /* ===== multi-block mouse selection ===== */
+    .block-selected { background: #cfe9db !important; box-shadow: 0 0 0 2px var(--accent); border-radius: 8px; }
+    body.block-selecting, body.block-selecting * { -webkit-user-select: none !important; user-select: none !important; }
+    body.block-selecting textarea, body.block-selecting input { caret-color: transparent; }
+
     /* ===== MOBILE / PHONE FRAME ===== */
     html { -webkit-text-size-adjust: 100%; }
     .menu-btn { display: none; }
@@ -729,6 +734,7 @@
         <span class="user-name" id="userName"></span>
         <button class="btn" id="signOutBtn" title="Sign out">Sign out</button>
       </div>
+      <button class="btn" id="recoverBtn" title="Recover missing notes from earlier cloud copy / local backup">♻️ Recover</button>
       <button class="btn" id="gcalConnectBtn" title="Connect Google Calendar">📅 Connect</button>
       <button class="btn" id="throwbackBtn">Throwback</button>
       <button class="btn" id="sortBtn">Latest ▼</button>
@@ -2581,7 +2587,7 @@
     // =====================================================================
     // GOOGLE CLOUD: Firebase sign-in + Firestore sync + Google Calendar
     // (ported from Jots-v11). Entries live at
-    //   users/{uid}/daybook/data/entries/{entryId}
+    //   users/{uid}/cloud_notes/data/daybook_entries/{entryId}
     // so they never collide with Cloud Jots data (users/{uid}/cloud_notes/...).
     // localStorage stays as an offline cache.
     // =====================================================================
@@ -2620,8 +2626,8 @@
     let cloudInitDone = false, cloudRenderDeferred = false;
     let cloudSigs = {};
     const OWNER_KEY = 'daybook_cloud_owner';
-    const initKey = (uid) => 'daybook_cloud_init_' + uid;
-    const sigsKey = (uid) => 'daybook_cloud_sigs_' + uid;
+    const initKey = (uid) => 'daybook_cloud2_init_' + uid;
+    const sigsKey = (uid) => 'daybook_cloud2_sigs_' + uid;
 
     const syncStatusEl = document.getElementById('syncStatus');
     const googleSignInBtn = document.getElementById('googleSignInBtn');
@@ -2669,13 +2675,72 @@
       if (!cloudUser) return;
       try { localStorage.setItem(sigsKey(cloudUser.uid), JSON.stringify(cloudSigs)); } catch (e) { /* ignore */ }
     }
+    // ---- safety net + recovery -------------------------------------------------
+    const BACKUP_PREFIX = 'daybook_backup_';
+    function backupLocalEntries(tag) {
+      try {
+        if (!entries.some(entryHasContent)) return;
+        localStorage.setItem(BACKUP_PREFIX + Date.now(), JSON.stringify({ tag, entries }));
+        Object.keys(localStorage).filter(k => k.startsWith(BACKUP_PREFIX)).sort().slice(0, -5).forEach(k => localStorage.removeItem(k));
+      } catch (e) { /* storage full: skip */ }
+    }
+    // one automatic local backup per day (the last 5 are kept)
+    try {
+      const day = new Date().toISOString().slice(0, 10);
+      if (localStorage.getItem('daybook_last_daily') !== day) { backupLocalEntries('daily'); localStorage.setItem('daybook_last_daily', day); }
+    } catch (e) { /* ignore */ }
+    function mergeRecovered(list) {
+      const have = new Set(entries.map(e => String(e.id)));
+      let n = 0;
+      list.forEach(e => {
+        const id = String(e.id);
+        if (have.has(id) || (pendingDeletes && pendingDeletes.has(id))) return;
+        entries.push(normalizeEntry(e)); have.add(id); n++;
+      });
+      if (n) { entries.sort((a, b) => Number(b.id) - Number(a.id)); saveEntries(); renderCalendar(); renderFeed(); }
+      return n;
+    }
+    // Notes that an earlier Daybook-v11 saved at users/{uid}/daybook/data/entries
+    async function recoverLegacyCloud(force) {
+      if (!cloudUser || !cloudDb) return 0;
+      const uid = cloudUser.uid, doneKey = 'daybook_legacy_done_' + uid;
+      if (!force && localStorage.getItem(doneKey)) return 0;
+      try {
+        const snap = await cloudDb.collection('users').doc(uid).collection('daybook').doc('data').collection('entries').get();
+        const list = []; snap.forEach(d => list.push(docToEntry(d)));
+        const n = mergeRecovered(list);
+        localStorage.setItem(doneKey, '1');
+        if (n) showToast(`♻️ Recovered ${n} entr${n === 1 ? 'y' : 'ies'} from your earlier cloud copy`);
+        else if (force) showToast('♻️ Nothing new in the earlier cloud copy (' + list.length + ' found)');
+        return n;
+      } catch (e) {
+        console.warn('Legacy recovery failed:', e);
+        if (force) showToast('⚠️ Could not read the earlier cloud copy: ' + (e.code || e.message));
+        return 0;
+      }
+    }
+    async function recoverNow() {
+      if (cloudUser) await recoverLegacyCloud(true);
+      const keys = Object.keys(localStorage).filter(k => k.startsWith(BACKUP_PREFIX)).sort().reverse();
+      for (const k of keys) {
+        let b; try { b = JSON.parse(localStorage.getItem(k)); } catch (e) { continue; }
+        const list = (b && b.entries) || [];
+        const have = new Set(entries.map(e => String(e.id)));
+        const missing = list.filter(e => !have.has(String(e.id)) && entryHasContent(e));
+        if (!missing.length) continue;
+        if (confirm(`Found a backup from ${new Date(Number(k.slice(BACKUP_PREFIX.length))).toLocaleString()} with ${missing.length} entries not in your list. Restore them?`)) {
+          showToast(`♻️ Restored ${mergeRecovered(missing)} entries`);
+        }
+        return;
+      }
+    }
     function saveLocalOnly() { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); }
 
     function daybookDocRef() {
       if (!cloudUser || !cloudDb) return null;
-      return cloudDb.collection('users').doc(cloudUser.uid).collection('daybook').doc('data');
+      return cloudDb.collection('users').doc(cloudUser.uid).collection('cloud_notes').doc('data');
     }
-    function entriesColRef() { const d = daybookDocRef(); return d ? d.collection('entries') : null; }
+    function entriesColRef() { const d = daybookDocRef(); return d ? d.collection('daybook_entries') : null; }
 
     function entryToDoc(e) {
       return {
@@ -2810,12 +2875,19 @@
         }
         cloudSigs[id] = entrySig(ce);
       });
+      // SAFETY: never let a sync wipe local notes. If the cloud looks empty / is missing a big
+      // share of what this device has, assume the cloud is the odd one out and re-upload instead.
+      const removals = [...localById].filter(([id, le]) => !cloudMap.has(id) && !dirty.has(id) && !isSeed(le));
+      const risky = removals.length > 0 && (cloudMap.size === 0 || removals.length > Math.max(3, localById.size * 0.5));
       localById.forEach((le, id) => {
         if (cloudMap.has(id)) return;
         if (dirty.has(id)) next.push(le);
+        else if (risky && !isSeed(le)) { next.push(le); delete cloudSigs[id]; dirty.add(id); }
         else changed = true; // removed on another device (or untouched sample data)
       });
+      if (risky) showToast('🛟 Cloud copy looked incomplete — kept your notes and re-uploading them');
 
+      if (next.length < entries.length) backupLocalEntries('before-sync');
       entries = next;
       knownEntryIds = new Set(entries.map(e => String(e.id)));
       localStorage.setItem(OWNER_KEY, uid);
@@ -2823,6 +2895,7 @@
       saveSigs();
       saveLocalOnly();
       cloudInitDone = true;
+      try { recoverLegacyCloud(false); } catch (e) { console.warn(e); }
       if (changed) cloudRerender();
       setSyncStatus(snap.metadata.hasPendingWrites ? 'pending' : 'synced');
       if (dirty.size || deletedLocal.size) scheduleCloudPush();
@@ -2840,7 +2913,7 @@
       }, (err) => {
         console.error('Firestore listener error:', err);
         setSyncStatus('error');
-        if (err && err.code === 'permission-denied') showToast('Cloud blocked: Firestore rules must allow users/{uid}/daybook');
+        if (err && err.code === 'permission-denied') showToast('Cloud blocked: Firestore rules must allow users/{uid}/cloud_notes/data/daybook_entries');
       });
     }
     function stopCloudListener() {
@@ -2960,6 +3033,7 @@
       });
       return calendarReconnectPromise;
     }
+    document.getElementById('recoverBtn').addEventListener('click', recoverNow);
     gcalConnectBtn.addEventListener('click', () => {
       if (!cloudReady) { showToast('Cloud sync is unavailable right now.'); return; }
       if (!cloudUser) { showToast('Please sign in first, then connect Calendar.'); return; }
@@ -3005,7 +3079,7 @@
           const ref = daybookDocRef();
           if (ref) {
             const doc = await ref.get();
-            const savedId = doc.exists && doc.data().settings && doc.data().settings.calendarId;
+            const savedId = doc.exists && doc.data().daybookSettings && doc.data().daybookSettings.calendarId;
             if (savedId && await calendarStillExists(savedId)) {
               gcalCalendarId = savedId; gcalCalendarIdVerifiedAt = Date.now(); return gcalCalendarId;
             }
@@ -3013,7 +3087,7 @@
           const foundId = await findExistingCalendarId();
           if (foundId) {
             gcalCalendarId = foundId; gcalCalendarIdVerifiedAt = Date.now();
-            if (ref) ref.set({ settings: { calendarId: foundId } }, { merge: true }).catch(() => {});
+            if (ref) ref.set({ daybookSettings: { calendarId: foundId } }, { merge: true }).catch(() => {});
             return gcalCalendarId;
           }
           const res = await gcalFetch('calendars', {
@@ -3027,7 +3101,7 @@
           if (!res || !res.ok) return null;
           const created = await res.json();
           gcalCalendarId = created.id; gcalCalendarIdVerifiedAt = Date.now();
-          if (ref) ref.set({ settings: { calendarId: created.id } }, { merge: true }).catch(() => {});
+          if (ref) ref.set({ daybookSettings: { calendarId: created.id } }, { merge: true }).catch(() => {});
           return gcalCalendarId;
         } finally { gcalCreatingCalendar = null; }
       })();
@@ -3369,6 +3443,152 @@
     (function () {
       const rf = renderFeed;
       renderFeed = function () { const r = rf.apply(this, arguments); renderRecent(); return r; };
+    })();
+
+    // ===== Multi-block selection: drag the mouse across blocks (or Shift+click) =====
+    // Ctrl/Cmd+C copy · Ctrl/Cmd+X cut · Delete remove · Tab / Shift+Tab indent · Esc clear
+    (function () {
+      const ROW = '.outline-preview-row, .outliner-row';
+      let sel = null, anchor = null, drag = null, scrollTimer = null, lastY = 0;
+
+      const ctxOf = (row) => {
+        if (!row) return null;
+        if (row.closest('#outlinerContainer')) return { kind: 'editor', entryId: '' };
+        const card = row.closest('.entry-card');
+        return card ? { kind: 'inline', entryId: card.dataset.entryId } : null;
+      };
+      const same = (a, b) => a && b && a.kind === b.kind && String(a.entryId) === String(b.entryId);
+      const boxOf = (c) => c.kind === 'editor' ? document.getElementById('outlinerContainer')
+        : document.querySelector(`.entry-card[data-entry-id="${CSS.escape(String(c.entryId))}"]`);
+      const rowsOf = (c) => { const b = boxOf(c); return b ? [...b.querySelectorAll(ROW)] : []; };
+      const blocksOf = (c) => {
+        if (c.kind === 'editor') return editorBlocks;
+        const e = entries.find(x => String(x.id) === String(c.entryId));
+        return e ? e.blocks : null;
+      };
+
+      function paint() {
+        document.querySelectorAll('.block-selected').forEach(r => r.classList.remove('block-selected'));
+        document.body.classList.toggle('block-selecting', !!sel);
+        if (!sel) return;
+        rowsOf(sel).forEach(r => { if (sel.ids.has(r.dataset.blockId)) r.classList.add('block-selected'); });
+      }
+      function clearSel() { sel = null; paint(); }
+      function setRange(c, fromId, toId) {
+        const rows = rowsOf(c);
+        const i = rows.findIndex(r => r.dataset.blockId === fromId), j = rows.findIndex(r => r.dataset.blockId === toId);
+        if (i < 0 || j < 0) return;
+        const ids = new Set(rows.slice(Math.min(i, j), Math.max(i, j) + 1).map(r => r.dataset.blockId));
+        sel = { kind: c.kind, entryId: c.entryId, ids };
+        paint();
+      }
+      // selected block indexes, plus the hidden children of any collapsed selected block
+      function selIndexes() {
+        const blocks = blocksOf(sel) || [], out = new Set();
+        blocks.forEach((b, i) => {
+          if (!sel.ids.has(b.id)) return;
+          out.add(i);
+          if (b.collapsed) for (let k = 1, n = countDescendants(blocks, i); k <= n; k++) out.add(i + k);
+        });
+        return [...out].sort((a, b) => a - b);
+      }
+      function selText() {
+        const blocks = blocksOf(sel) || [];
+        return selIndexes().map(i => '  '.repeat(blocks[i].indent || 0) + (blocks[i].bullet !== false ? '• ' : '') + (blocks[i].text || '')).join('\n');
+      }
+      function commit(c) {
+        if (c.kind === 'editor') { saveEditorEntry(false); renderOutliner(); }
+        else {
+          const e = entries.find(x => String(x.id) === String(c.entryId));
+          if (e) e.savedAt = formatSavedAtNow();
+          saveEntries(); renderCalendar(); renderFeed();
+        }
+      }
+      async function copySel() {
+        const text = selText();
+        try { await navigator.clipboard.writeText(text); }
+        catch (err) {
+          const ta = document.createElement('textarea'); ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
+          document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e2) { /* ignore */ } ta.remove();
+        }
+        showToast(`📋 Copied ${selIndexes().length} block${selIndexes().length === 1 ? '' : 's'}`);
+      }
+      function deleteSel() {
+        const c = { kind: sel.kind, entryId: sel.entryId };
+        const idxs = new Set(selIndexes());
+        const blocks = blocksOf(c);
+        if (!blocks) return;
+        const filled = [...idxs].filter(i => (blocks[i].text || '').trim()).length;
+        if (filled > 1 && !confirm(`Delete ${idxs.size} selected blocks?`)) return;
+        let next = blocks.filter((b, i) => !idxs.has(i));
+        if (!next.length) next = [{ id: makeId(), text: '', indent: 0, bullet: true, collapsed: false }];
+        if (c.kind === 'editor') editorBlocks = next;
+        else { const e = entries.find(x => String(x.id) === String(c.entryId)); if (e) e.blocks = next; }
+        sel = null;
+        commit(c);
+        paint();
+      }
+
+      document.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        const row = e.target.closest ? e.target.closest(ROW) : null;
+        const c = ctxOf(row);
+        if (e.shiftKey && c && anchor && same(anchor, c)) {      // Shift+click extends from the last clicked block
+          e.preventDefault();
+          if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+          setRange(c, anchor.id, row.dataset.blockId);
+          return;
+        }
+        if (sel) clearSel();
+        if (!c || e.target.closest('button')) { drag = null; return; }
+        anchor = { kind: c.kind, entryId: c.entryId, id: row.dataset.blockId };
+        drag = { c, startId: row.dataset.blockId, active: false };
+      }, true);
+
+      document.addEventListener('mousemove', (e) => {
+        if (!drag) return;
+        if (!(e.buttons & 1)) { drag = null; return; }
+        lastY = e.clientY;
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const r = el && el.closest ? el.closest(ROW) : null;
+        if (!r || !same(ctxOf(r), drag.c)) return;
+        const id = r.dataset.blockId;
+        if (!drag.active && id !== drag.startId) {
+          drag.active = true;
+          const ae = document.activeElement; if (ae && ae.blur) ae.blur();
+          const s = window.getSelection(); if (s) s.removeAllRanges();
+        }
+        if (drag.active) {
+          setRange(drag.c, drag.startId, id);
+          const sc = r.closest('main, .editor-canvas');
+          if (sc) {
+            clearInterval(scrollTimer);
+            const b = sc.getBoundingClientRect();
+            const dy = lastY < b.top + 40 ? -14 : (lastY > b.bottom - 40 ? 14 : 0);
+            if (dy) scrollTimer = setInterval(() => { sc.scrollTop += dy; if (!drag) clearInterval(scrollTimer); }, 30);
+          }
+        }
+      });
+      document.addEventListener('mouseup', () => { clearInterval(scrollTimer); drag = null; });
+
+      document.addEventListener('keydown', (e) => {
+        if (!sel) return;
+        const k = e.key, mod = e.ctrlKey || e.metaKey;
+        if (k === 'Escape') { clearSel(); return; }
+        if (mod && (k === 'c' || k === 'C')) { e.preventDefault(); copySel(); return; }
+        if (mod && (k === 'x' || k === 'X')) { e.preventDefault(); copySel().then(deleteSel); return; }
+        if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); deleteSel(); return; }
+        if (k === 'Tab') {
+          e.preventDefault();
+          const c = { kind: sel.kind, entryId: sel.entryId }, blocks = blocksOf(c), keep = new Set(sel.ids);
+          selIndexes().forEach(i => { blocks[i].indent = Math.max(0, (blocks[i].indent || 0) + (e.shiftKey ? -1 : 1)); });
+          commit(c); sel = { kind: c.kind, entryId: c.entryId, ids: keep }; paint();
+        }
+      }, true);
+
+      // redraw wipes the highlight classes, so put them back
+      const rf2 = renderFeed; renderFeed = function () { const r = rf2.apply(this, arguments); paint(); return r; };
+      const ro = renderOutliner; renderOutliner = function () { const r = ro.apply(this, arguments); paint(); return r; };
     })();
 
     // ===== Mobile drawer (calendar + nav slide in from the left) =====
