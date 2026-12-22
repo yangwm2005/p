@@ -703,6 +703,7 @@
     .ol-wrap { flex: 1; min-width: 0; }
     .outline { border: 1px solid transparent; border-radius: 8px; padding: 4px 6px; max-height: 380px; overflow-y: auto; font-size: 14px; color: #1f2937; }
     .outline:hover:not(.ro) { background: #f3f4f6; }
+    .outline:focus { outline: none; }
     .outline:focus-within { background: #fff; border-color: #667eea; box-shadow: 0 0 0 3px rgba(102,126,234,0.15); }
     .ol-row { display: flex; align-items: flex-start; gap: 2px; padding-left: calc(var(--l, 0) * 20px); }
     .ol-row.hid { display: none; }
@@ -946,6 +947,31 @@
   let gcalRefreshTimer = null;
   let gcalSilentPending = false;
 
+  const GCAL_TOKEN_KEY = 'gcalTok_v1';
+  function gcalStoreToken(tok, expiresInSec) {
+    try { localStorage.setItem(GCAL_TOKEN_KEY, JSON.stringify({ t: tok, exp: Date.now() + expiresInSec * 1000 })); } catch(e) {}
+  }
+  function gcalForgetToken() { try { localStorage.removeItem(GCAL_TOKEN_KEY); } catch(e) {} }
+  // Google's own sign-in hint: with the account e-mail the quiet renewal is much more likely to succeed
+  function gcalReqOpts() {
+    let hint = ''; try { hint = localStorage.getItem('gcalHintEmail') || ''; } catch(e) {}
+    return hint ? { prompt: '', hint } : { prompt: '' };
+  }
+  function gcalUseStoredToken() {
+    try {
+      const o = JSON.parse(localStorage.getItem(GCAL_TOKEN_KEY) || 'null');
+      if (!o || !o.t || o.exp - Date.now() < 3 * 60 * 1000) return false;         // expired or about to
+      gcalAccessToken = o.t;
+      gcalTokenExpiry = o.exp - 60 * 1000;
+      gcalSetSignedInFlag(true);
+      gcalScheduleRefresh();
+      gcalHide('gcalSigninBtn');
+      gcalSetStatus('loading', '⏳ Fetching calendars…');
+      gcalFetchCalendars();
+      return true;
+    } catch(e) { return false; }
+  }
+
   function gcalWasSignedIn() {
     try { return localStorage.getItem(GCAL_SIGNED_IN_KEY) === '1'; } catch(e) { return false; }
   }
@@ -1001,7 +1027,7 @@
           return;
         }
         gcalSilentPending = true;
-        try { gcalTokenClient.requestAccessToken({ prompt: '' }); }
+        try { gcalTokenClient.requestAccessToken(gcalReqOpts()); }
         catch(e) { gcalSilentPending = false; gcalFlushWaiters(new Error(GCAL_EXPIRED_MSG)); gcalOnExpired(); }
       }
     });
@@ -1012,7 +1038,7 @@
     if (gcalSilentPending) return;
     if (!gcalTokenClient && !gcalInitClient()) return;
     gcalSilentPending = true;
-    try { gcalTokenClient.requestAccessToken({ prompt: '' }); }
+    try { gcalTokenClient.requestAccessToken(gcalReqOpts()); }
     catch(e) { gcalSilentPending = false; }
   }
 
@@ -1109,6 +1135,7 @@
     const hadWaiters = gcalTokenWaiters.length > 0;
     gcalAccessToken = resp.access_token;
     gcalTokenExpiry = Date.now() + (resp.expires_in - 60) * 1000;
+    gcalStoreToken(resp.access_token, resp.expires_in);
     gcalSetSignedInFlag(true);
     gcalScheduleRefresh();
     gcalHide('gcalSigninBtn');
@@ -1133,12 +1160,13 @@
       return;
     }
     // prompt '' = only show the consent screen when Google actually needs it
-    gcalTokenClient.requestAccessToken({ prompt: '' });
+    gcalTokenClient.requestAccessToken(gcalReqOpts());
   }
 
   function gcalSignOut() {
     clearTimeout(gcalRefreshTimer);
     gcalSetSignedInFlag(false);
+    gcalForgetToken();
     if (gcalAccessToken && window.google?.accounts?.oauth2) {
       window.google.accounts.oauth2.revoke(gcalAccessToken);
     }
@@ -1184,6 +1212,7 @@
         active:  savedActive[c.id] !== undefined ? savedActive[c.id] : true
       }));
       gcalSaveState();
+      try { const pr = gcalCalendars.find(c => c.primary && /@/.test(c.id)); if (pr) localStorage.setItem('gcalHintEmail', pr.id); } catch(e) {}
       gcalRenderCalendarChips();
       await gcalFetchEvents();
       await loadGoogleTasks();
@@ -1328,7 +1357,7 @@
               if (!local[dk]) local[dk] = [];
               local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
                 start:fdk(s), end:fdk(e), color:cal.color, calendarId:cal.id,
-                allDay:true, htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
+                allDay:true, recurringEventId:ev.recurringEventId||'', htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
               cur.setDate(cur.getDate() + 1);
             }
           } else {
@@ -1336,7 +1365,7 @@
             const hour = startDt.getHours();
             if (!local[dk]) local[dk] = [];
             local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
-              startDt, endDt, color:cal.color, calendarId:cal.id, allDay:false,
+              startDt, endDt, color:cal.color, calendarId:cal.id, allDay:false, recurringEventId:ev.recurringEventId||'',
               hour, startStr, endStr, htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
           }
         });
@@ -1803,15 +1832,18 @@
     box.innerHTML = olRows.map((r, i) => {
       const kids = i + 1 < olRows.length && olRows[i + 1].l > r.l;
       return `<div class="ol-row${hid[i] ? ' hid' : ''}${kids ? ' kids' : ''}${r.c && kids ? ' collapsed' : ''}" data-i="${i}" style="--l:${r.l}">
-        <span class="ol-fold" data-fold="${i}" title="Fold / unfold">${r.c ? '▸' : '▾'}</span><span class="ol-bul">${OL_GLYPH[r.l % 3]}</span>
-        <div class="ol-tx" data-i="${i}" contenteditable="${ro ? 'false' : 'true'}" spellcheck="false" ${i === 0 && olRows.length === 1 ? 'data-ph="Add notes — Enter for a new bullet, Tab to indent"' : ''}>${esc(r.t)}</div></div>`;
+        <span class="ol-fold" contenteditable="false" data-fold="${i}" title="Fold / unfold">${r.c ? '▸' : '▾'}</span><span class="ol-bul" contenteditable="false">${OL_GLYPH[r.l % 3]}</span>
+        <div class="ol-tx" data-i="${i}" ${i === 0 && olRows.length === 1 ? 'data-ph="Add notes — Enter for a new bullet, Tab to indent"' : ''}>${esc(r.t)}</div></div>`;
     }).join('');
+    box.contentEditable = ro ? 'false' : 'true';
+    box.spellcheck = false;
     if (focusIdx !== undefined) olFocus(focusIdx, pos);
   }
   function olFocus(i, pos) {
-    const el = byId('imOutline').querySelector(`.ol-tx[data-i="${i}"]`);
-    if (!el) return;
-    el.focus();
+    const box = byId('imOutline');
+    const el = box.querySelector(`.ol-tx[data-i="${i}"]`);
+    if (!el || box.contentEditable !== 'true') return;
+    if (document.activeElement !== box) box.focus({ preventScroll: true });
     const r = document.createRange(), sel = window.getSelection();
     const node = el.firstChild;
     if (node) { const n = Math.min(pos === undefined ? node.length : pos, node.length); r.setStart(node, n); } else r.setStart(el, 0);
@@ -1856,10 +1888,90 @@
     for (let k = i + dir; k >= 0 && k < olRows.length; k += dir) if (!hid[k]) return k;
     return -1;
   }
+  // ---- selection helpers: one editing host, so a mouse drag can select across bullets ----
+  function olTxOf(n) {
+    const el = n && (n.nodeType === 1 ? n : n.parentElement);
+    const r = el && el.closest && el.closest('.ol-row');
+    return r && byId('imOutline').contains(r) ? r.querySelector('.ol-tx') : null;
+  }
+  function olPoint(node, off) {
+    const box = byId('imOutline');
+    if (node === box) {                                              // e.g. after Select All
+      const kids = box.querySelectorAll(':scope > .ol-row');
+      if (!kids.length) return null;
+      if (off >= kids.length) return { i: kids.length - 1, o: kids[kids.length - 1].querySelector('.ol-tx').textContent.length };
+      return { i: off, o: 0 };
+    }
+    const tx = olTxOf(node);
+    if (!tx) return null;
+    let o;
+    if (tx.contains(node)) { const r = document.createRange(); r.selectNodeContents(tx); r.setEnd(node, off); o = r.toString().length; }
+    else o = (tx.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING) ? 0 : tx.textContent.length;
+    return { i: +tx.dataset.i, o };
+  }
+  function olSpan() {                                                // the selection when it runs across 2+ bullets, else null
+    const sel = window.getSelection();
+    if (!sel.rangeCount || sel.isCollapsed) return null;
+    const a = olPoint(sel.anchorNode, sel.anchorOffset), b = olPoint(sel.focusNode, sel.focusOffset);
+    if (!a || !b || a.i === b.i) return null;
+    const [p, q] = a.i < b.i ? [a, b] : [b, a];
+    return { i1: p.i, o1: p.o, i2: q.i, o2: q.o };
+  }
+  function olSelect(sp) {
+    const box = byId('imOutline');
+    const t1 = box.querySelector(`.ol-tx[data-i="${sp.i1}"]`), t2 = box.querySelector(`.ol-tx[data-i="${sp.i2}"]`);
+    if (!t1 || !t2) return;
+    const r = document.createRange();
+    const at = (tx, o) => tx.firstChild ? [tx.firstChild, Math.min(o, tx.firstChild.length)] : [tx, 0];
+    r.setStart(...at(t1, sp.o1)); r.setEnd(...at(t2, sp.o2));
+    const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+  }
+  function olFix(from) { for (let k = Math.max(1, from); k < olRows.length; k++) olRows[k].l = Math.min(olRows[k].l, olRows[k - 1].l + 1); }
+  function olReplaceSpan(sp, ins, split) {                           // delete (and optionally replace / split) what is selected across bullets
+    const a = olRows[sp.i1], bRow = olRows[sp.i2];
+    const head = a.t.slice(0, sp.o1), tail = bRow.t.slice(sp.o2);
+    olRows.splice(sp.i1 + 1, sp.i2 - sp.i1);
+    if (split) { a.t = head; olRows.splice(sp.i1 + 1, 0, { t: tail, l: a.l, c: false }); olFix(sp.i1 + 1); olRender(sp.i1 + 1, 0); }
+    else { a.t = head + ins + tail; olFix(sp.i1 + 1); olRender(sp.i1, head.length + ins.length); }
+    olSync();
+  }
+  function olSpanText(sp) {                                          // what Copy puts on the clipboard for a multi-bullet selection
+    const rows = olRows.slice(sp.i1, sp.i2 + 1).map(r => ({ ...r }));
+    rows[0].t = rows[0].t.slice(sp.o1);
+    rows[rows.length - 1].t = rows[rows.length - 1].t.slice(0, sp.o2);
+    const min = Math.min(...rows.map(r => r.l));
+    return rows.map(r => '  '.repeat(r.l - min) + OL_GLYPH[(r.l - min) % 3] + ' ' + r.t).join('\n');
+  }
+  function olShiftOne(i, delta) {
+    const r = olRows[i];
+    if (delta > 0) { if (i > 0 && r.l <= olRows[i - 1].l) r.l++; }
+    else if (r.l > 0) r.l--;
+  }
+  function olReadDom() {                                             // safety net: rebuild the model from whatever the browser did
+    const out = [];
+    byId('imOutline').querySelectorAll('.ol-tx').forEach(t => {
+      const r = t.closest('.ol-row');
+      out.push({ t: t.textContent.replace(/\n/g, ''), l: Math.max(0, parseInt(r && r.style.getPropertyValue('--l')) || 0), c: false });
+    });
+    return out.length ? out : [{ t: '', l: 0, c: false }];
+  }
+
   function olKeydown(e) {
-    const el = e.target.closest('.ol-tx');
-    if (!el || (itemModalState && itemModalState.readonly)) return;
+    if (itemModalState && itemModalState.readonly) return;
     if (e.isComposing || e.keyCode === 229) return;       // Chinese / Japanese input: Enter confirms the text, not a new bullet
+    const sp = olSpan();
+    if (sp) {                                             // selection runs across bullets
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return olReplaceSpan(sp, '', true); }
+      if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); return olReplaceSpan(sp, ''); }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        for (let k = sp.i1; k <= sp.i2; k++) olShiftOne(k, e.shiftKey ? -1 : 1);
+        olFix(1); olRender(); olSelect(sp); olSync(); return;
+      }
+      return;                                             // typing is handled in beforeinput; arrows / Cmd+C stay native
+    }
+    const el = olTxOf(window.getSelection().anchorNode);
+    if (!el) return;
     const i = +el.dataset.i, row = olRows[i];
     row.t = el.textContent.replace(/\n/g, '');
     const { off, collapsed } = olCaret(el);
@@ -1880,10 +1992,11 @@
     if (e.key === 'Backspace' && collapsed && off === 0) {
       if (row.l > 0) { olShift(i, -1); return done(i, 0); }
       if (i > 0) { const p = olRows[i - 1], len = p.t.length; p.t += row.t; olRows.splice(i, 1); return done(i - 1, len); }
-      return;
+      e.preventDefault(); return;
     }
     if (e.key === 'Delete' && collapsed && off === row.t.length && i + 1 < olRows.length) {
-      const nx = olRows[i + 1]; if (nx.l > row.l) return;       // never swallow a child row by accident
+      const nx = olRows[i + 1];
+      if (nx.l > row.l) { e.preventDefault(); return; }          // never swallow a child row by accident
       row.t += nx.t; olRows.splice(i + 1, 1); return done(i, off);
     }
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.altKey) {
@@ -1898,16 +2011,44 @@
   }
   function olInit() {
     const box = byId('imOutline');
+    const ro = () => !!(itemModalState && itemModalState.readonly);
     box.addEventListener('keydown', olKeydown);
-    box.addEventListener('input', e => {
-      const el = e.target.closest('.ol-tx'); if (!el) return;
-      olRows[+el.dataset.i].t = el.textContent.replace(/\n/g, '');
+    box.addEventListener('beforeinput', e => {                       // typing / deleting over a selection that spans several bullets
+      if (ro()) return;
+      const sp = olSpan();
+      if (!sp) return;
+      const t = e.inputType;
+      if (t === 'insertText' || t === 'insertCompositionText') { e.preventDefault(); olReplaceSpan(sp, e.data || ''); }
+      else if (/^delete/.test(t)) { e.preventDefault(); olReplaceSpan(sp, ''); }
+      else if (t === 'insertParagraph' || t === 'insertLineBreak') { e.preventDefault(); olReplaceSpan(sp, '', true); }
+    });
+    box.addEventListener('input', () => {
+      const kids = [...box.children];
+      const bad = kids.length !== olRows.length || !kids.every(c => c.classList.contains('ol-row') && c.querySelectorAll('.ol-tx').length === 1);
+      if (bad) { olRows = olReadDom(); olFix(1); olRender(); olSync(); return; }      // the browser changed the structure (undo, drag…): rebuild from the page
+      box.querySelectorAll('.ol-tx').forEach(t => { olRows[+t.dataset.i].t = t.textContent.replace(/\n/g, ''); });
       olSync();
     });
+    // mouse-selecting text across bullets: copy / cut keep the outline shape
+    box.addEventListener('copy', e => {
+      const sp = olSpan(); if (!sp) return;
+      e.clipboardData.setData('text/plain', olSpanText(sp)); e.preventDefault();
+    });
+    box.addEventListener('cut', e => {
+      const sp = olSpan(); if (!sp || ro()) return;
+      e.clipboardData.setData('text/plain', olSpanText(sp)); e.preventDefault(); olReplaceSpan(sp, '');
+    });
+    box.addEventListener('dragstart', e => e.preventDefault());       // selected text is for copying, not for dragging around
+    box.addEventListener('drop', e => e.preventDefault());
     box.addEventListener('paste', e => {
-      const el = e.target.closest('.ol-tx'); if (!el || (itemModalState && itemModalState.readonly)) return;
+      if (ro()) return;
       e.preventDefault();
       const text = (e.clipboardData || window.clipboardData).getData('text/plain');
+      const sp = olSpan();
+      if (sp) olReplaceSpan(sp, '');                                  // pasting over a selection replaces it
+      else if (!window.getSelection().isCollapsed) document.execCommand('delete');
+      const el = olTxOf(window.getSelection().anchorNode);
+      if (!el) return;
       if (!/\n/.test(text.replace(/\n+$/, ''))) { document.execCommand('insertText', false, text.replace(/\n/g, ' ')); return; }
       const i = +el.dataset.i, row = olRows[i], { off } = olCaret(el);
       row.t = el.textContent;
@@ -1963,7 +2104,7 @@
     byId('imHeading').textContent = st.editing ? (isTask ? 'Task' : 'Event') : ('New ' + (isTask ? 'task' : 'event'));
     DR_FIELDS.forEach(id => { byId(id).disabled = st.readonly; });
     byId('imOutline').classList.toggle('ro', !!st.readonly);
-    byId('imOutline').querySelectorAll('.ol-tx').forEach(el => el.setAttribute('contenteditable', st.readonly ? 'false' : 'true'));
+    byId('imOutline').contentEditable = st.readonly ? 'false' : 'true';
     if (!st.readonly) {
       byId('imCal').disabled = false;         // an existing event can be moved to another calendar
       byId('imList').disabled = false;        // a task can be moved to another list
@@ -2132,8 +2273,18 @@
       await gcalApi('PATCH', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(st.event.id)}`, body);
       const dest = byId('imCal').value;
       if (dest && dest !== st.event.calendarId) {         // the calendar was changed → move the event there
-        await gcalApi('POST', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(st.event.id)}/move?destination=${encodeURIComponent(dest)}`);
-        if (canEditCalendar(dest)) lsSet('gcalLastCal', dest);
+        // Google cannot move a single occurrence of a repeating event; only the whole series can move
+        const rid = st.event.recurringEventId;
+        if (!rid || confirm('This event repeats. Changing its calendar moves the WHOLE series to the new calendar. Continue?')) {
+          const mid = rid || st.event.id;
+          try {
+            await gcalApi('POST', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(mid)}/move?destination=${encodeURIComponent(dest)}`);
+            if (canEditCalendar(dest)) lsSet('gcalLastCal', dest);
+          } catch (err) {
+            if (/organizer/i.test(String(err && err.message))) throw new Error('Google does not allow moving this event to another calendar (you are not its organizer, or it is an invitation).');
+            throw err;
+          }
+        }
       }
     } else {
       const calId = byId('imCal').value;
@@ -2203,6 +2354,17 @@
   }
 
   function initItemModal() {
+    // click outside the editing panel closes it (unsaved edits still ask first)
+    let downInside = true;
+    document.addEventListener('mousedown', e => { downInside = !!e.target.closest('#itemDrawer'); }, true);
+    document.addEventListener('click', e => {
+      if (!itemModalState || splitActive() || pasteArmed || downInside) return;
+      const t = e.target;
+      if (!t || !t.isConnected) return;
+      if (t.closest('#itemDrawer, [data-item], .board-card, .task-row, #selBar, #pasteTip, .modal, dialog, #sideNav, .toast')) return;
+      if (justDragged) return;
+      closeItemModal();
+    });
     document.querySelectorAll('input[name="imKind"]').forEach(r => r.addEventListener('change', () => {
       if (!itemModalState) return;
       itemModalState.kind = r.value;
@@ -3634,14 +3796,15 @@
     gcalLoadState();
     if (gcalClientId) {
       gcalShow('gcalSigninBtn');
-      gcalSetStatus('disconnected', gcalWasSignedIn() ? '⏳ Reconnecting…' : 'Ready — click Sign in');
+      const reused = gcalUseStoredToken();                       // reload within the hour: no sign-in, no Google round trip
+      if (!reused) gcalSetStatus('disconnected', gcalWasSignedIn() ? '⏳ Reconnecting…' : 'Ready — click Sign in');
       const waitForGIS = setInterval(() => {
         if (window.google?.accounts?.oauth2) {
           clearInterval(waitForGIS);
           gcalInitClient();
           // Only auto-reconnect if this browser has signed in before;
           // first-time visitors just see a clean "Sign in with Google" button.
-          if (gcalWasSignedIn()) gcalSilentRefresh();
+          if (gcalWasSignedIn()) { if (!gcalTokenValid()) gcalSilentRefresh(); }
           else gcalSetStatus('disconnected', 'Ready — click Sign in');
         }
       }, 300);
