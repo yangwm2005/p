@@ -1357,7 +1357,7 @@
               if (!local[dk]) local[dk] = [];
               local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
                 start:fdk(s), end:fdk(e), color:cal.color, calendarId:cal.id,
-                allDay:true, htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
+                allDay:true, recurringEventId:ev.recurringEventId||'', htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
               cur.setDate(cur.getDate() + 1);
             }
           } else {
@@ -1365,7 +1365,7 @@
             const hour = startDt.getHours();
             if (!local[dk]) local[dk] = [];
             local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
-              startDt, endDt, color:cal.color, calendarId:cal.id, allDay:false,
+              startDt, endDt, color:cal.color, calendarId:cal.id, allDay:false, recurringEventId:ev.recurringEventId||'',
               hour, startStr, endStr, htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
           }
         });
@@ -2273,8 +2273,18 @@
       await gcalApi('PATCH', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(st.event.id)}`, body);
       const dest = byId('imCal').value;
       if (dest && dest !== st.event.calendarId) {         // the calendar was changed → move the event there
-        await gcalApi('POST', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(st.event.id)}/move?destination=${encodeURIComponent(dest)}`);
-        if (canEditCalendar(dest)) lsSet('gcalLastCal', dest);
+        // Google cannot move a single occurrence of a repeating event; only the whole series can move
+        const rid = st.event.recurringEventId;
+        if (!rid || confirm('This event repeats. Changing its calendar moves the WHOLE series to the new calendar. Continue?')) {
+          const mid = rid || st.event.id;
+          try {
+            await gcalApi('POST', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(mid)}/move?destination=${encodeURIComponent(dest)}`);
+            if (canEditCalendar(dest)) lsSet('gcalLastCal', dest);
+          } catch (err) {
+            if (/organizer/i.test(String(err && err.message))) throw new Error('Google does not allow moving this event to another calendar (you are not its organizer, or it is an invitation).');
+            throw err;
+          }
+        }
       }
     } else {
       const calId = byId('imCal').value;
