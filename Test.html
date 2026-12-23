@@ -1300,6 +1300,37 @@
   // ============================================================
   // Fetch events for current view range
   // ============================================================
+  function addLocalEvent(local, ev, cal) {
+          const isAllDay = !!ev.start?.date;
+          const startStr = ev.start?.dateTime || ev.start?.date || '';
+          const endStr   = ev.end?.dateTime   || ev.end?.date   || '';
+          if (!startStr) return;
+
+          const startDt = new Date(startStr);
+          const endDt   = new Date(endStr);
+
+          if (isAllDay) {
+            const s = pdk(ev.start.date);
+            const e = new Date(pdk(ev.end.date)); e.setDate(e.getDate() - 1);
+            let cur = new Date(s);
+            while (cur <= e) {
+              const dk = fdk(cur);
+              if (!local[dk]) local[dk] = [];
+              local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
+                start:fdk(s), end:fdk(e), color:cal.color, calendarId:cal.id,
+                allDay:true, recurringEventId:ev.recurringEventId||'', htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
+              cur.setDate(cur.getDate() + 1);
+            }
+          } else {
+            const dk   = fdk(startDt);
+            const hour = startDt.getHours();
+            if (!local[dk]) local[dk] = [];
+            local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
+              startDt, endDt, color:cal.color, calendarId:cal.id, allDay:false, recurringEventId:ev.recurringEventId||'',
+              hour, startStr, endStr, htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
+          }
+  }
+
   async function gcalFetchEvents() {
     const seq = ++gcalFetchSeq;
     if (!gcalTokenValid()) {
@@ -1334,41 +1365,12 @@
             + new URLSearchParams({
                 timeMin: tMin.toISOString(), timeMax: tMax.toISOString(),
                 singleEvents: true, orderBy: 'startTime',
-                maxResults: 500, fields: 'items(id,summary,description,location,start,end,htmlLink)'
+                maxResults: 500, fields: 'items(id,summary,description,location,start,end,htmlLink,recurringEventId)'
             });
         const r = await fetch(url, { headers: { Authorization: 'Bearer ' + gcalAccessToken } });
         if (!r.ok) { failed++; console.warn('GCal events failed for', cal.summary, r.status); return; }
         const data = await r.json();
-        (data.items || []).forEach(ev => {
-          const isAllDay = !!ev.start?.date;
-          const startStr = ev.start?.dateTime || ev.start?.date || '';
-          const endStr   = ev.end?.dateTime   || ev.end?.date   || '';
-          if (!startStr) return;
-
-          const startDt = new Date(startStr);
-          const endDt   = new Date(endStr);
-
-          if (isAllDay) {
-            const s = pdk(ev.start.date);
-            const e = new Date(pdk(ev.end.date)); e.setDate(e.getDate() - 1);
-            let cur = new Date(s);
-            while (cur <= e) {
-              const dk = fdk(cur);
-              if (!local[dk]) local[dk] = [];
-              local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
-                start:fdk(s), end:fdk(e), color:cal.color, calendarId:cal.id,
-                allDay:true, recurringEventId:ev.recurringEventId||'', htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
-              cur.setDate(cur.getDate() + 1);
-            }
-          } else {
-            const dk   = fdk(startDt);
-            const hour = startDt.getHours();
-            if (!local[dk]) local[dk] = [];
-            local[dk].push({ id:ev.id, title:ev.summary||'(No title)',
-              startDt, endDt, color:cal.color, calendarId:cal.id, allDay:false, recurringEventId:ev.recurringEventId||'',
-              hour, startStr, endStr, htmlLink:ev.htmlLink||'', description:ev.description||'', location:ev.location||'' });
-          }
-        });
+        (data.items || []).forEach(ev => addLocalEvent(local, ev, cal));
       }));
 
       if (seq !== gcalFetchSeq) return;          // a newer request took over (fast navigation)
@@ -1502,14 +1504,16 @@
     const msg = `Delete ${list.length} item${list.length > 1 ? 's' : ''}?` + (skipped ? `\n(${skipped} read-only item${skipped > 1 ? 's' : ''} will be kept.)` : '') + '\nThis cannot be undone.';
     if (!confirm(msg)) return;
     let failed = 0;
-    for (const sn of list) {
-      try { await gcalApi('DELETE', snapUrl(sn)); } catch (err) { failed++; }
-    }
+    list.forEach(sn => { if (sn.kind === 'task') optRemoveTask(sn.listId, sn.id); else optRemoveEvent(sn.calId, sn.id); });
     const st = itemModalState;
     if (st && st.editing && list.some(sn => (st.event && sn.id === st.event.id) || (st.task && sn.id === st.task.id))) closeItemModal(true);
     clearSelection();
-    showToast(failed ? `Deleted ${list.length - failed}, ${failed} failed` : `Deleted ${list.length} item${list.length > 1 ? 's' : ''}`);
-    await refreshAll();
+    showToast(`Deleted ${list.length} item${list.length > 1 ? 's' : ''}`);
+    render();
+    opStart();
+    await Promise.all(list.map(async sn => { try { await gcalApi('DELETE', snapUrl(sn)); } catch (err) { failed++; } }));
+    if (failed) showToast(`Deleted ${list.length - failed}, ${failed} failed`);
+    opEnd();
   }
   document.addEventListener('click', e => {
     const b = e.target.closest && e.target.closest('[data-mail]');
@@ -1623,7 +1627,7 @@
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const calBase = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events`;
     const taskBase = `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`;
-    const jobs = [];
+    const jobs = [], opts = [];
     let firstDate = null;
     const noteDate = k => { if (!firstDate || k < firstDate) firstDate = k; };
 
@@ -1631,34 +1635,41 @@
       if (it.kind === 'task') {
         const d = it.date ? addDaysKey(it.date, dayShift) : dateKey;
         noteDate(d);
-        jobs.push(() => gcalApi('POST', taskBase, { title: it.title, notes: it.notes, due: `${d}T00:00:00.000Z` }));
+        const tb = { title: it.title, notes: it.notes, due: `${d}T00:00:00.000Z` };
+        opts.push(() => optAddTask(listId, tb));
+        jobs.push(() => gcalApi('POST', taskBase, tb));
       } else if (it.allDay) {
         const sd = addDaysKey(it.sDate, dayShift), ed = addDaysKey(it.eDate, dayShift);
         noteDate(sd);
-        jobs.push(() => gcalApi('POST', calBase, { summary: it.title, description: it.description, location: it.location,
-          start: { date: sd }, end: { date: addDaysKey(ed, 1) } }));
+        const eb = { summary: it.title, description: it.description, location: it.location, start: { date: sd }, end: { date: addDaysKey(ed, 1) } };
+        opts.push(() => optAddEvent(calId, tmpId(), eb));
+        jobs.push(() => gcalApi('POST', calBase, eb));
       } else {
         let ns;
         if (targetMs !== null) ns = new Date(it.start.getTime() + (targetMs - anchorMs));
         else { ns = new Date(it.start); ns.setDate(ns.getDate() + dayShift); }
         const ne = new Date(ns.getTime() + (it.end.getTime() - it.start.getTime()));   // same length as the original
         noteDate(fdk(ns));
-        jobs.push(() => gcalApi('POST', calBase, { summary: it.title, description: it.description, location: it.location,
-          start: { dateTime: ns.toISOString(), timeZone: tz }, end: { dateTime: ne.toISOString(), timeZone: tz } }));
+        const eb = { summary: it.title, description: it.description, location: it.location,
+          start: { dateTime: ns.toISOString(), timeZone: tz }, end: { dateTime: ne.toISOString(), timeZone: tz } };
+        opts.push(() => optAddEvent(calId, tmpId(), eb));
+        jobs.push(() => gcalApi('POST', calBase, eb));
       }
     });
 
     pasting = true;
+    opts.forEach(f => f());                       // show the pasted items at once
+    revealDate(firstDate);
+    render();
+    showToast(`✓ Pasted ${jobs.length} item${jobs.length > 1 ? 's' : ''}`);
+    opStart();
     try {
       await Promise.all(jobs.map(j => j()));
-      revealDate(firstDate);
-      showToast(`✓ Pasted ${jobs.length} item${jobs.length > 1 ? 's' : ''}`);
-      await refreshAll();
     } catch(e) {
       alert('Could not paste: ' + (e.message || e));
-      await refreshAll();
     } finally {
       pasting = false;
+      opEnd();
     }
   }
 
@@ -1737,25 +1748,82 @@
     return !!c && (c.role === 'owner' || c.role === 'writer');
   }
 
+  // ── Instant feedback: change the on-screen copy first, let Google catch up in the background ──
+  let pendingOps = 0;
+  function opStart() { pendingOps++; }
+  function opEnd() { pendingOps = Math.max(0, pendingOps - 1); if (!pendingOps) refreshAll(); }   // re-sync once everything has landed
+  const tmpId = () => 'tmp' + Math.random().toString(36).slice(2);
+  const cleanWhen = o => o ? (o.date ? { date: o.date } : (o.dateTime ? { dateTime: o.dateTime } : null)) : null;
+  function optFindEvent(calId, id) {
+    for (const k in gcalEvents) { const e = (gcalEvents[k] || []).find(x => x.id === id && x.calendarId === calId); if (e) return e; }
+    return null;
+  }
+  function optRemoveEvent(calId, id) {
+    for (const k in gcalEvents) gcalEvents[k] = (gcalEvents[k] || []).filter(x => !(x.id === id && x.calendarId === calId));
+  }
+  function optAddEvent(calId, id, f) {
+    const cal = gcalCalendars.find(c => c.id === calId); if (!cal || !f.start || !f.end) return;
+    addLocalEvent(gcalEvents, { id, summary: f.summary, description: f.description, location: f.location,
+      htmlLink: f.htmlLink || '', recurringEventId: f.recurringEventId || '', start: f.start, end: f.end }, cal);
+  }
+  function optEventUpsert(calId, id, patch, newCalId) {
+    const ex = optFindEvent(calId, id); if (!ex) return;
+    const f = {
+      summary: patch.summary !== undefined ? patch.summary : ex.title,
+      description: patch.description !== undefined ? patch.description : ex.description,
+      location: patch.location !== undefined ? patch.location : ex.location,
+      htmlLink: ex.htmlLink, recurringEventId: ex.recurringEventId,
+      start: cleanWhen(patch.start) || (ex.allDay ? { date: ex.start } : { dateTime: ex.startDt.toISOString() }),
+      end:   cleanWhen(patch.end)   || (ex.allDay ? { date: addDaysKey(ex.end, 1) } : { dateTime: ex.endDt.toISOString() }),
+    };
+    optRemoveEvent(calId, id);
+    optAddEvent(newCalId || calId, id, f);
+  }
+  function sortTasks(all) {
+    all.sort((a, b) => {
+      if (a.due && b.due) return a.due - b.due || a.title.localeCompare(b.title);
+      if (a.due) return -1;
+      if (b.due) return 1;
+      return a.title.localeCompare(b.title);
+    });
+  }
+  function optRemoveTask(listId, id) { googleTasks = googleTasks.filter(t => !(t.id === id && t.listId === listId)); }
+  function optTaskUpsert(listId, id, patch, newListId) {
+    const ex = googleTasks.find(t => t.id === id && t.listId === listId); if (!ex) return;
+    const l = gcalTaskLists.find(x => x.id === (newListId || listId)) || { id: newListId || listId, title: ex.listTitle };
+    const t = { id, title: patch.title !== undefined ? patch.title : ex.title, notes: patch.notes !== undefined ? patch.notes : ex.notes,
+      due: patch.due !== undefined ? patch.due : (ex.due ? fdk(ex.due) + 'T00:00:00.000Z' : null),
+      status: ex.status, parent: ex.parent, links: ex.links };
+    optRemoveTask(listId, id);
+    googleTasks = googleTasks.concat([mapTask(t, l, ex.order)]); sortTasks(googleTasks);
+  }
+  function optAddTask(listId, body) {
+    const l = gcalTaskLists.find(x => x.id === listId); if (!l) return;
+    googleTasks = googleTasks.concat([mapTask({ id: tmpId(), title: body.title, notes: body.notes, due: body.due || null, status: 'needsAction' }, l, 9999)]);
+    sortTasks(googleTasks);
+  }
+
   async function refreshAll() {
-    await loadGoogleTasks();
     if (currentView === 'board') {
+      await loadGoogleTasks();
       if (boardShowDone) await loadCompletedTasks();
       render();
     } else {
-      await gcalFetchEvents();
+      await Promise.all([loadGoogleTasks(), gcalFetchEvents()]);   // in parallel, then draw once with both
+      render();
     }
   }
 
   async function completeTask(task) {
+    optRemoveTask(task.listId, task.id); render();
+    opStart();
     try {
       await gcalApi('PATCH',
         `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(task.listId)}/tasks/${encodeURIComponent(task.id)}`,
         { status: 'completed' });
-      await refreshAll();
     } catch(e) {
       alert('Could not complete the task: ' + e.message);
-    }
+    } finally { opEnd(); }
   }
 
   // ============================================================
@@ -2248,7 +2316,7 @@
     updateSelBar();
   }
 
-  async function saveEventFromModal(st, title) {
+  async function saveEventFromModal(st, title, onReady) {
     const desc = byId('imDesc').value;
     const allDay = byId('imAllDay').checked;
     const sd = byId('imStartDate').value;
@@ -2270,44 +2338,49 @@
     }
     const base = 'https://www.googleapis.com/calendar/v3/calendars/';
     if (st.editing) {
-      await gcalApi('PATCH', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(st.event.id)}`, body);
       const dest = byId('imCal').value;
+      let moveDest = null;
       if (dest && dest !== st.event.calendarId) {         // the calendar was changed → move the event there
         // Google cannot move a single occurrence of a repeating event; only the whole series can move
-        const rid = st.event.recurringEventId;
-        if (!rid || confirm('This event repeats. Changing its calendar moves the WHOLE series to the new calendar. Continue?')) {
-          const mid = rid || st.event.id;
-          try {
-            await gcalApi('POST', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(mid)}/move?destination=${encodeURIComponent(dest)}`);
-            if (canEditCalendar(dest)) lsSet('gcalLastCal', dest);
-          } catch (err) {
-            if (/organizer/i.test(String(err && err.message))) throw new Error('Google does not allow moving this event to another calendar (you are not its organizer, or it is an invitation).');
-            throw err;
-          }
+        if (!st.event.recurringEventId || confirm('This event repeats. Changing its calendar moves the WHOLE series to the new calendar. Continue?')) moveDest = dest;
+      }
+      if (onReady) onReady({ body, moveDest });
+      await gcalApi('PATCH', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(st.event.id)}`, body);
+      if (moveDest) {
+        const mid = st.event.recurringEventId || st.event.id;
+        try {
+          await gcalApi('POST', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(mid)}/move?destination=${encodeURIComponent(moveDest)}`);
+          if (canEditCalendar(moveDest)) lsSet('gcalLastCal', moveDest);
+        } catch (err) {
+          if (/organizer/i.test(String(err && err.message))) throw new Error('Google does not allow moving this event to another calendar (you are not its organizer, or it is an invitation).');
+          throw err;
         }
       }
     } else {
       const calId = byId('imCal').value;
       if (!calId) throw new Error('No writable calendar available.');
+      if (onReady) onReady({ body, calId });
       await gcalApi('POST', `${base}${encodeURIComponent(calId)}/events`, body);
     }
   }
 
-  async function saveTaskFromModal(st, title) {
+  async function saveTaskFromModal(st, title, onReady) {
     const due = byId('imDueDate').value;
     const body = { title, notes: byId('imDesc').value };
     if (due) body.due = `${due}T00:00:00.000Z`;
     else if (st.editing) body.due = null;
     const base = 'https://www.googleapis.com/tasks/v1/lists/';
     if (st.editing) {
-      await gcalApi('PATCH', `${base}${encodeURIComponent(st.task.listId)}/tasks/${encodeURIComponent(st.task.id)}`, body);
       const dest = byId('imList').value;
+      if (onReady) onReady({ body, dest: dest && dest !== st.task.listId ? dest : null });
+      await gcalApi('PATCH', `${base}${encodeURIComponent(st.task.listId)}/tasks/${encodeURIComponent(st.task.id)}`, body);
       if (dest && dest !== st.task.listId) {
         await gcalApi('POST', `${base}${encodeURIComponent(st.task.listId)}/tasks/${encodeURIComponent(st.task.id)}/move?destinationTasklist=${encodeURIComponent(dest)}`);
       }
     } else {
       const listId = byId('imList').value;
       if (!listId) throw new Error('No task list available.');
+      if (onReady) onReady({ body, listId });
       await gcalApi('POST', `${base}${encodeURIComponent(listId)}/tasks`, body);
     }
   }
@@ -2322,17 +2395,27 @@
     const btn = byId('imSave');
     btn.disabled = true; btn.textContent = 'Saving…';
     const savedDate = st.kind === 'task' ? '' : byId('imStartDate').value;
-    try {
-      if (st.kind === 'task') await saveTaskFromModal(st, title);
-      else await saveEventFromModal(st, title);
+    let readied = false;
+    const onReady = info => {                 // everything checked out: show the result now, let Google catch up behind the scenes
+      readied = true; opStart();
+      if (st.kind === 'task') {
+        if (st.editing) optTaskUpsert(st.task.listId, st.task.id, info.body, info.dest);
+        else optAddTask(info.listId, info.body);
+      } else if (st.editing) optEventUpsert(st.event.calendarId, st.event.id, info.body, info.moveDest);
+      else optAddEvent(info.calId, tmpId(), info.body);
       closeItemModal(true);
       revealDate(savedDate);
+      render();
       showToast(st.kind === 'task' ? '✓ Task saved' : '✓ Event saved');
-      await refreshAll();
+    };
+    try {
+      await ensureToken();                   // a sign-in problem is reported inside the panel, before anything is closed
+      if (st.kind === 'task') await saveTaskFromModal(st, title, onReady);
+      else await saveEventFromModal(st, title, onReady);
     } catch(e) {
-      err.textContent = e.message || String(e);
-      btn.disabled = false; btn.textContent = 'Save';
-    }
+      if (readied) alert('Could not save: ' + (e.message || e));
+      else { err.textContent = e.message || String(e); btn.disabled = false; btn.textContent = 'Save'; }
+    } finally { if (readied) opEnd(); }
   }
 
   async function deleteItemFromModal() {
@@ -2340,25 +2423,27 @@
     if (!st || !st.editing || st.readonly) return;
     if (!confirm('Delete this ' + (st.kind === 'task' ? 'task' : 'event') + '? This cannot be undone.')) return;
     const err = byId('imError');
+    if (st.kind === 'task') optRemoveTask(st.task.listId, st.task.id); else optRemoveEvent(st.event.calendarId, st.event.id);
+    closeItemModal(true); render();
+    opStart();
     try {
       if (st.kind === 'task') {
         await gcalApi('DELETE', `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(st.task.listId)}/tasks/${encodeURIComponent(st.task.id)}`);
       } else {
         await gcalApi('DELETE', `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(st.event.id)}`);
       }
-      closeItemModal(true);
-      await refreshAll();
     } catch(e) {
-      err.textContent = e.message || String(e);
-    }
+      alert('Could not delete: ' + (e.message || e));
+    } finally { opEnd(); }
   }
 
   function initItemModal() {
     // click outside the editing panel closes it (unsaved edits still ask first)
-    let downInside = true;
-    document.addEventListener('mousedown', e => { downInside = !!e.target.closest('#itemDrawer'); }, true);
+    let downInside = true, openAtDown = false;
+    document.addEventListener('mousedown', e => { downInside = !!e.target.closest('#itemDrawer'); openAtDown = !!itemModalState; }, true);
     document.addEventListener('click', e => {
-      if (!itemModalState || splitActive() || pasteArmed || downInside) return;
+      // only a click that STARTED while the panel was already open can close it (the click that opens it must not)
+      if (!itemModalState || !openAtDown || splitActive() || pasteArmed || downInside) return;
       const t = e.target;
       if (!t || !t.isConnected) return;
       if (t.closest('#itemDrawer, [data-item], .board-card, .task-row, #selBar, #pasteTip, .modal, dialog, #sideNav, .toast')) return;
@@ -2502,12 +2587,7 @@
           `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(l.id)}/tasks?showCompleted=false&maxResults=100`);
         (d.items || []).forEach((t, i) => all.push(mapTask(t, l, i)));
       }));
-      all.sort((a, b) => {
-        if (a.due && b.due) return a.due - b.due || a.title.localeCompare(b.title);
-        if (a.due) return -1;
-        if (b.due) return 1;
-        return a.title.localeCompare(b.title);
-      });
+      sortTasks(all);
       googleTasks = all;
     } catch(err) {
       console.warn('Tasks loading failed:', err);   // keep what is on screen instead of wiping it
@@ -2676,27 +2756,31 @@
     const raw = item.raw;
     const url = item.kind === 'task' ? taskApiUrl(raw)
       : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(raw.calendarId)}/events/${encodeURIComponent(raw.id)}`;
+    if (item.kind === 'task') optTaskUpsert(raw.listId, raw.id, patch); else optEventUpsert(raw.calendarId, raw.id, patch);
+    const st = itemModalState;
+    if (st && st.editing && !st.dirty && ((st.event && st.event.id === raw.id) || (st.task && st.task.id === raw.id))) closeItemModal(true);
+    showToast('Moved');
+    render(); if (ghost) ghost.remove();
+    opStart();
     try {
       await gcalApi('PATCH', url, patch);
-      const st = itemModalState;
-      if (st && st.editing && !st.dirty && ((st.event && st.event.id === raw.id) || (st.task && st.task.id === raw.id))) closeItemModal(true);
-      showToast('Moved');
     } catch (err) {
       alert('Could not move it: ' + (err && err.message || err));
-    }
-    try { await refreshAll(); } finally { if (ghost) ghost.remove(); }
+    } finally { opEnd(); }
   }
 
   async function applyMoves(list, ghost) {
     let failed = 0;
-    for (const m of list) {
-      try { await gcalApi('PATCH', m.url, m.patch); } catch (err) { failed++; }
-    }
+    list.forEach(m => { if (m.kind === 'task') optTaskUpsert(m.listId, m.id, m.patch); else optEventUpsert(m.calId, m.id, m.patch); });
     const st = itemModalState;
     if (st && st.editing && !st.dirty && list.some(m => (st.event && m.id === st.event.id) || (st.task && m.id === st.task.id))) closeItemModal(true);
     clearSelection();
-    showToast(failed ? `Moved ${list.length - failed}, ${failed} failed` : `Moved ${list.length} item${list.length > 1 ? 's' : ''}`);
-    try { await refreshAll(); } finally { if (ghost) ghost.remove(); }
+    showToast(`Moved ${list.length} item${list.length > 1 ? 's' : ''}`);
+    render(); if (ghost) ghost.remove();
+    opStart();
+    await Promise.all(list.map(async m => { try { await gcalApi('PATCH', m.url, m.patch); } catch (err) { failed++; } }));
+    if (failed) showToast(`Moved ${list.length - failed}, ${failed} failed`);
+    opEnd();
   }
   // the same day / minute shift for every selected item
   function groupMoves(dayDiff, minDiff, tz) {
@@ -2704,13 +2788,13 @@
     selected.forEach(sn => {
       if (!snapEditable(sn)) return;
       if (sn.kind === 'task') {
-        if (sn.date && dayDiff) out.push({ id: sn.id, url: snapUrl(sn), patch: { due: `${addDaysKey(sn.date, dayDiff)}T00:00:00.000Z` } });
+        if (sn.date && dayDiff) out.push({ id: sn.id, kind: sn.kind, calId: sn.calId, listId: sn.listId, url: snapUrl(sn), patch: { due: `${addDaysKey(sn.date, dayDiff)}T00:00:00.000Z` } });
       } else if (sn.allDay) {
-        if (dayDiff) out.push({ id: sn.id, url: snapUrl(sn), patch: { start: { date: addDaysKey(sn.sDate, dayDiff) }, end: { date: addDaysKey(sn.eDate, dayDiff + 1) } } });
+        if (dayDiff) out.push({ id: sn.id, kind: sn.kind, calId: sn.calId, listId: sn.listId, url: snapUrl(sn), patch: { start: { date: addDaysKey(sn.sDate, dayDiff) }, end: { date: addDaysKey(sn.eDate, dayDiff + 1) } } });
       } else if (dayDiff || minDiff) {
         const ns = new Date(sn.start); ns.setDate(ns.getDate() + dayDiff); ns.setMinutes(ns.getMinutes() + minDiff);
         const ne = new Date(ns.getTime() + (sn.end - sn.start));
-        out.push({ id: sn.id, url: snapUrl(sn), patch: { start: { dateTime: ns.toISOString(), timeZone: tz }, end: { dateTime: ne.toISOString(), timeZone: tz } } });
+        out.push({ id: sn.id, kind: sn.kind, calId: sn.calId, listId: sn.listId, url: snapUrl(sn), patch: { start: { dateTime: ns.toISOString(), timeZone: tz }, end: { dateTime: ne.toISOString(), timeZone: tz } } });
       }
     });
     return out;
