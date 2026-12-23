@@ -815,6 +815,8 @@
         .icon-card.protected .more-menu { display: none; }
 
         .sec-view-btn { flex-shrink: 0; margin-left: 6px; }
+        /* Single-column list: one website per row */
+        .section-container.sec-list.sec-col .icon-grid { grid-template-columns: 1fr; }
         /* ── LIST VIEW ─────────────────────────────────────────── */
         /* Pure re-layout of the same cards/markup used in grid view —
            small icon at the start of each row, title next to it. */
@@ -1313,6 +1315,7 @@
             <div class="view-toggle" id="viewToggle" role="group" aria-label="View mode">
                 <button class="view-toggle-btn active" id="viewGridBtn" onclick="setViewMode('grid')" title="Grid view" aria-label="Grid view"><i class="fas fa-table-cells"></i></button>
                 <button class="view-toggle-btn" id="viewListBtn" onclick="setViewMode('list')" title="List view" aria-label="List view"><i class="fas fa-list"></i></button>
+                <button class="view-toggle-btn" id="viewColBtn" onclick="setViewMode('column')" title="Single-column list" aria-label="Single-column list"><i class="fas fa-bars"></i></button>
             </div>
             <div class="settings-menu">
                 <button class="settings-btn" id="settingsBtn" onclick="toggleSettingsMenu(event)" title="Settings" aria-label="Settings">
@@ -4339,8 +4342,10 @@ function effectiveView(sectionId) { return ylSectionViews[sectionId] || ylGlobal
 function applySectionViews() {
     document.querySelectorAll('.section-container').forEach(sec => {
         const id = sec.id;
-        const list = effectiveView(id) === 'list';
+        const mode = effectiveView(id);
+        const list = mode !== 'grid';
         sec.classList.toggle('sec-list', list);
+        sec.classList.toggle('sec-col', mode === 'column');
         const label = sec.querySelector('.section-label');
         if (!label || id === 'searchResultsSection') return;
         let btn = label.querySelector('.sec-view-btn');
@@ -4350,22 +4355,26 @@ function applySectionViews() {
             btn.className = 'section-icon-btn sec-view-btn';
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                ylSectionViews[id] = effectiveView(id) === 'list' ? 'grid' : 'list';
+                ylSectionViews[id] = { grid: 'list', list: 'column', column: 'grid' }[effectiveView(id)];
                 saveSectionViews();
                 applySectionViews();
             });
             const anchor = label.querySelector('.badge');
             label.insertBefore(btn, anchor);
         }
-        btn.innerHTML = list ? '<i class="fas fa-table-cells"></i>' : '<i class="fas fa-list"></i>';
-        btn.title = list ? 'Show this section as a grid' : 'Show this section as a list';
+        // The button shows what a click switches to: grid -> list -> column -> grid
+        const next = { grid: 'list', list: 'column', column: 'grid' }[mode];
+        const nextIcon = { grid: 'fa-table-cells', list: 'fa-list', column: 'fa-bars' }[next];
+        const nextName = { grid: 'a grid', list: 'a list', column: 'a single column' }[next];
+        btn.innerHTML = '<i class="fas ' + nextIcon + '"></i>';
+        btn.title = 'Show this section as ' + nextName;
         btn.setAttribute('aria-label', btn.title);
     });
 }
 
 function setViewMode(mode) {
     // Choosing the global view resets any per-section choices
-    ylGlobalView = mode === 'list' ? 'list' : 'grid';
+    ylGlobalView = (mode === 'list' || mode === 'column') ? mode : 'grid';
     ylSectionViews = {};
     saveSectionViews();
     const dashboard = document.querySelector('.dashboard');
@@ -4373,14 +4382,16 @@ function setViewMode(mode) {
     applySectionViews();
     const gridBtn = document.getElementById('viewGridBtn');
     const listBtn = document.getElementById('viewListBtn');
-    if (gridBtn) gridBtn.classList.toggle('active', mode !== 'list');
-    if (listBtn) listBtn.classList.toggle('active', mode === 'list');
-    localStorage.setItem('yanglab_view_mode', mode);
+    const colBtn = document.getElementById('viewColBtn');
+    if (gridBtn) gridBtn.classList.toggle('active', ylGlobalView === 'grid');
+    if (listBtn) listBtn.classList.toggle('active', ylGlobalView === 'list');
+    if (colBtn) colBtn.classList.toggle('active', ylGlobalView === 'column');
+    localStorage.setItem('yanglab_view_mode', ylGlobalView);
 }
 function loadViewMode() {
     const saved = localStorage.getItem('yanglab_view_mode');
     const keep = ylSectionViews;            // setViewMode clears overrides
-    setViewMode(saved === 'list' ? 'list' : 'grid');
+    setViewMode(saved);
     ylSectionViews = keep;                  // ...but on load we want them back
     saveSectionViews();
     applySectionViews();
