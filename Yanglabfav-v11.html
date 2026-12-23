@@ -814,17 +814,18 @@
         .more-dropdown .delete-btn:hover { background: #ffe2e5; }
         .icon-card.protected .more-menu { display: none; }
 
+        .sec-view-btn { flex-shrink: 0; margin-left: 6px; }
         /* ── LIST VIEW ─────────────────────────────────────────── */
         /* Pure re-layout of the same cards/markup used in grid view —
            small icon at the start of each row, title next to it. */
-        .dashboard.view-list .icon-grid {
+        .section-container.sec-list .icon-grid {
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
             gap: 6px 12px;
             padding: 8px;
             border-radius: 20px;
         }
-        .dashboard.view-list .icon-card {
+        .section-container.sec-list .icon-card {
             width: 100%;
             min-height: unset;
             flex-direction: row;
@@ -835,20 +836,20 @@
             border-radius: 14px;
             gap: 12px;
         }
-        .dashboard.view-list .icon-card .drag-handle {
+        .section-container.sec-list .icon-card .drag-handle {
             position: absolute;
             left: 8px;
             top: 50%;
             transform: translateY(-50%);
         }
-        .dashboard.view-list .icon-card .icon-wrap {
+        .section-container.sec-list .icon-card .icon-wrap {
             order: 1;
             font-size: 1.35rem;
             min-height: unset;
             width: auto;
             flex-shrink: 0;
         }
-        .dashboard.view-list .icon-card .title {
+        .section-container.sec-list .icon-card .title {
             order: 2;
             flex: 1;
             min-width: 0;
@@ -862,22 +863,22 @@
             font-size: 0.95rem;
             cursor: pointer;
         }
-        .dashboard.view-list .icon-card .sub-info {
+        .section-container.sec-list .icon-card .sub-info {
             order: 3;
             flex-shrink: 0;
         }
-        .dashboard.view-list .icon-card .search-result-source,
-        .dashboard.view-list .icon-card .tag-row {
+        .section-container.sec-list .icon-card .search-result-source,
+        .section-container.sec-list .icon-card .tag-row {
             order: 3;
             margin-top: 0;
         }
-        .dashboard.view-list .icon-card .tag-row.tag-row-static {
+        .section-container.sec-list .icon-card .tag-row.tag-row-static {
             flex-direction: row;
             flex-shrink: 0;
         }
-        .dashboard.view-list .icon-card .protected-badge,
-        .dashboard.view-list .icon-card .freq-badge,
-        .dashboard.view-list .icon-card .recent-badge {
+        .section-container.sec-list .icon-card .protected-badge,
+        .section-container.sec-list .icon-card .freq-badge,
+        .section-container.sec-list .icon-card .recent-badge {
             order: 4;
             position: static;
             display: inline-flex;
@@ -886,8 +887,8 @@
             box-shadow: none;
             border: none;
         }
-        .dashboard.view-list .icon-card.protected .protected-badge { display: inline-flex; }
-        .dashboard.view-list .icon-card .more-menu {
+        .section-container.sec-list .icon-card.protected .protected-badge { display: inline-flex; }
+        .section-container.sec-list .icon-card .more-menu {
             order: 5;
             position: relative;
             top: auto;
@@ -3018,6 +3019,7 @@ function renderCustomSections() {
     });
     container.innerHTML = html;
     setupSectionReorderDrag(container);
+    if (typeof applySectionViews === 'function') applySectionViews();
 
     // Re-apply each section's saved collapsed/expanded state (innerHTML above
     // wiped any 'collapsed' classes that were on the previous elements).
@@ -4322,10 +4324,53 @@ if (searchClearBtnEl) {
 }
 
 // ── VIEW MODE (grid / list) ────────────────────────────────
+// The top-right toggle sets the default for every section. Each section
+// header also has its own button that overrides the default for that section.
+let ylSectionViews = {};
+try { ylSectionViews = JSON.parse(localStorage.getItem('yanglab_section_views') || '{}') || {}; } catch (e) { ylSectionViews = {}; }
+let ylGlobalView = 'grid';
+
+function saveSectionViews() {
+    try { localStorage.setItem('yanglab_section_views', JSON.stringify(ylSectionViews)); } catch (e) {}
+}
+function effectiveView(sectionId) { return ylSectionViews[sectionId] || ylGlobalView; }
+
+// Add the little grid/list button to every section header that lacks one
+function applySectionViews() {
+    document.querySelectorAll('.section-container').forEach(sec => {
+        const id = sec.id;
+        const list = effectiveView(id) === 'list';
+        sec.classList.toggle('sec-list', list);
+        const label = sec.querySelector('.section-label');
+        if (!label || id === 'searchResultsSection') return;
+        let btn = label.querySelector('.sec-view-btn');
+        if (!btn) {
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'section-icon-btn sec-view-btn';
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                ylSectionViews[id] = effectiveView(id) === 'list' ? 'grid' : 'list';
+                saveSectionViews();
+                applySectionViews();
+            });
+            const anchor = label.querySelector('.badge');
+            label.insertBefore(btn, anchor);
+        }
+        btn.innerHTML = list ? '<i class="fas fa-table-cells"></i>' : '<i class="fas fa-list"></i>';
+        btn.title = list ? 'Show this section as a grid' : 'Show this section as a list';
+        btn.setAttribute('aria-label', btn.title);
+    });
+}
+
 function setViewMode(mode) {
+    // Choosing the global view resets any per-section choices
+    ylGlobalView = mode === 'list' ? 'list' : 'grid';
+    ylSectionViews = {};
+    saveSectionViews();
     const dashboard = document.querySelector('.dashboard');
     if (!dashboard) return;
-    dashboard.classList.toggle('view-list', mode === 'list');
+    applySectionViews();
     const gridBtn = document.getElementById('viewGridBtn');
     const listBtn = document.getElementById('viewListBtn');
     if (gridBtn) gridBtn.classList.toggle('active', mode !== 'list');
@@ -4334,7 +4379,11 @@ function setViewMode(mode) {
 }
 function loadViewMode() {
     const saved = localStorage.getItem('yanglab_view_mode');
+    const keep = ylSectionViews;            // setViewMode clears overrides
     setViewMode(saved === 'list' ? 'list' : 'grid');
+    ylSectionViews = keep;                  // ...but on load we want them back
+    saveSectionViews();
+    applySectionViews();
 }
 
 // ── QUICK-JUMP BAR ──────────────────────────────────────────
