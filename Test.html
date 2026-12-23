@@ -635,6 +635,10 @@
     #selBar { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 12px 8px 14px; max-width: min(92vw, 640px); transition: background .2s; }
     #selBar .sb-row { display: flex; align-items: center; gap: 8px; }
     #selBar .sb-row .sb-count { font-weight: 700; }
+    #selBar .sb-opts { display: none; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 12px; color: #e5e7eb; }
+    #selBar.opts .sb-opts { display: flex; }
+    #selBar .sb-opts label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+    #selBar .sb-opts select { background: #1f2937; color: #fff; border: 1px solid #4b5563; border-radius: 6px; padding: 3px 6px; font-size: 12px; max-width: 190px; }
     #selBar .sb-tip { font-size: 12px; color: #d1d5db; line-height: 1.35; }
     #selBar .sb-tip kbd { background: #374151; border-radius: 4px; padding: 0 5px; font-family: inherit; font-size: 11px; border: 1px solid #4b5563; }
     #selBar.copied { background: #14532d; }
@@ -1481,6 +1485,7 @@
     if (!pasteArmed) byId('pasteTip').classList.remove('show');
     updateSelBar();
   }
+  const keepTimes = () => lsGet('gcalKeepTimes') !== '0';
   function updateSelBar() {
     const bar = byId('selBar');
     if (!bar) return;
@@ -1488,6 +1493,12 @@
     bar.classList.toggle('show', pasteArmed || selected.size > 1 || (selected.size === 1 && !itemModalState));
     bar.classList.toggle('armed', pasteArmed);
     bar.classList.toggle('copied', copied && !pasteArmed);
+    const showOpts = clipboard.length > 0 && (pasteArmed || copied) && clipboard.some(i => i.kind === 'event');
+    bar.classList.toggle('opts', showOpts);
+    if (showOpts) {
+      const sel = byId('sbCal'), cur = defaultCalendarId();
+      sel.innerHTML = gcalCalendars.filter(c => canEditCalendar(c.id)).map(c => `<option value="${escAttr(c.id)}" ${c.id === cur ? 'selected' : ''}>${esc(c.summary)}</option>`).join('');
+    }
     const n = clipboard.length, items = n + ' item' + (n > 1 ? 's' : '');
     byId('sbCount').textContent = pasteArmed ? `📋 ${items} ready to paste` : (selected.size + ' selected');
     byId('sbPaste').style.display = n ? '' : 'none';
@@ -1496,8 +1507,8 @@
     byId('sbDel').style.display = pasteArmed ? 'none' : '';
     byId('sbClear').style.display = pasteArmed ? 'none' : '';
     let tip;
-    if (pasteArmed) tip = `Click a day or time to paste. Press <kbd>Esc</kbd> when done.`;
-    else if (copied) tip = `✓ Copied ${items}. <b>Next:</b> press <b>Paste…</b>, then click a day or time.`;
+    if (pasteArmed) tip = `Click a day to paste there${keepTimes() ? ' (same times)' : ' (at the time you click)'}. Press <kbd>Esc</kbd> when done.`;
+    else if (copied) tip = `✓ Copied ${items}. <b>Next:</b> pick the calendar (below or in the ☰ sidebar), press <b>Paste…</b>, then click the day to start on.`;
     else tip = `Drag to move · <b>Copy</b> to duplicate · <kbd>Delete</kbd> to remove · double-click to edit`;
     byId('sbTip').innerHTML = tip;
   }
@@ -1532,8 +1543,11 @@
   function initSelBar() {
     const bar = document.createElement('div');
     bar.id = 'selBar';
-    bar.innerHTML = `<div class="sb-row"><span class="sb-count" id="sbCount"></span><span style="flex:1"></span><button id="sbCopy">Copy</button><button id="sbPaste" class="pasteBtn" style="display:none"></button><button id="sbDel" class="danger">Delete</button><button id="sbClear" title="Clear selection">✕</button></div><div class="sb-tip" id="sbTip"></div>`;
+    bar.innerHTML = `<div class="sb-row"><span class="sb-count" id="sbCount"></span><span style="flex:1"></span><button id="sbCopy">Copy</button><button id="sbPaste" class="pasteBtn" style="display:none"></button><button id="sbDel" class="danger">Delete</button><button id="sbClear" title="Clear selection">✕</button></div><div class="sb-opts" id="sbOpts"><label title="Keep each event at its original time of day; only the day changes"><input type="checkbox" id="sbKeep"> Keep original times</label><label>Paste into calendar <select id="sbCal" title="Same as clicking a calendar name in the sidebar"></select></label></div><div class="sb-tip" id="sbTip"></div>`;
     document.body.appendChild(bar);
+    byId('sbKeep').checked = keepTimes();
+    byId('sbKeep').addEventListener('change', e => { lsSet('gcalKeepTimes', e.target.checked ? '1' : '0'); });
+    byId('sbCal').addEventListener('change', e => { setLastCal(e.target.value); updateSelBar(); });
     const tip = document.createElement('div'); tip.id = 'pasteTip'; document.body.appendChild(tip);
     byId('sbCopy').addEventListener('click', () => copySelection());
     byId('sbPaste').addEventListener('click', () => setPasteArmed(!pasteArmed));
@@ -1589,7 +1603,7 @@
     return clipboard.length;
   }
 
-  function setLastCal(id) { lsSet('gcalLastCal', id); if (typeof sideOpen !== 'undefined' && sideOpen && byId('sideCals')) renderSideCals(); }
+  function setLastCal(id) { lsSet('gcalLastCal', id); if (typeof sideOpen !== 'undefined' && sideOpen && byId('sideCals')) renderSideCals(); if (byId('selBar')) updateSelBar(); }
   function defaultCalendarId() {
     const writable = gcalCalendars.filter(c => c.role === 'owner' || c.role === 'writer');
     const last = lsGet('gcalLastCal');
@@ -1621,7 +1635,7 @@
     }
     const dayShift = Math.round((pdk(dateKey) - pdk(anchorDate)) / 86400000);
     let targetMs = null;
-    if (minute !== null && anchorMs !== null) { const d = pdk(dateKey); d.setMinutes(minute); targetMs = d.getTime(); }
+    if (minute !== null && anchorMs !== null && !keepTimes()) { const d = pdk(dateKey); d.setMinutes(minute); targetMs = d.getTime(); }
 
     const hasEvents = items.some(i => i.kind === 'event');
     const hasTasks  = items.some(i => i.kind === 'task');
