@@ -1508,7 +1508,7 @@
     byId('sbClear').style.display = pasteArmed ? 'none' : '';
     let tip;
     if (pasteArmed) tip = `Click a day to paste there${keepTimes() ? ' (same times)' : ' (at the time you click)'}. Press <kbd>Esc</kbd> when done.`;
-    else if (copied) tip = `✓ Copied ${items}. <b>Next:</b> pick the calendar (below or in the ☰ sidebar), press <b>Paste…</b>, then click the day to start on.`;
+    else if (copied) tip = `✓ Copied ${items}. <b>Next:</b> pick the calendar (below or in the ☰ sidebar), then press <b>Paste…</b> and click a day — or hover a day and press <kbd>⌘V</kbd>.`;
     else tip = `Drag to move · <b>Copy</b> to duplicate · <kbd>Delete</kbd> to remove · double-click to edit`;
     byId('sbTip').innerHTML = tip;
   }
@@ -1723,6 +1723,20 @@
       if (!selected.size) return;
       e.preventDefault();
       copySelection();
+    });
+    // ⌘V / Ctrl+V: paste the copied items on the day under the pointer (or the day on screen if the pointer is elsewhere)
+    let lastPtr = null;
+    document.addEventListener('mousemove', e => { if (e.target.closest && e.target.closest('#calendarContent')) lastPtr = { x: e.clientX, y: e.clientY }; });   // remember the last spot on the calendar itself
+    document.addEventListener('keydown', e => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'v') return;
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;   // normal text paste
+      if (!clipboard.length || !isAuthorized || currentView === 'board') return;
+      e.preventDefault();
+      let t = null;
+      if (lastPtr) { const el = document.elementFromPoint(lastPtr.x, lastPtr.y); if (el && el.closest('#calendarContent')) t = pasteTargetAt({ clientY: lastPtr.y }, el); else { const col = [...document.querySelectorAll('.day-column, .allday-cell, .month-day')].find(c => { const r = c.getBoundingClientRect(); return lastPtr.x >= r.left && lastPtr.x <= r.right && (c.classList.contains('day-column') ? true : lastPtr.y >= r.top && lastPtr.y <= r.bottom); }); if (col) t = { date: col.dataset.date, minute: null }; } }
+      if (!t) { t = { date: fdk(currentDate), minute: null }; showToast('Pasting on the day shown — hover over another day first to choose it'); }
+      pasteAt(t.date, t.minute);
     });
     document.addEventListener('keyup', e => {
       if (e.key === 'Meta' || e.key === 'Control') { pasteModifierDown = false; document.body.classList.remove('paste-ready'); }
