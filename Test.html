@@ -658,7 +658,7 @@
     @media (min-width: 901px) {
       body { transition: padding-left .22s ease; }
       body.side-open { padding-left: 280px; }
-      body.side-open.split .app, body.side-open.drawer-open.split .app { width: calc(50vw - 156px); }
+      body.side-open.split .app, body.side-open.drawer-open.split .app { width: calc(50vw - 280px); }
     }
     @media (max-width: 900px) { body.side-open .sidenav { box-shadow: 6px 0 24px rgba(0,0,0,.25); } }
     .sn-title { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #6b7280; margin: 16px 2px 6px; display: flex; align-items: center; justify-content: space-between; }
@@ -683,6 +683,11 @@
     .sn-cal { display: flex; align-items: center; gap: 9px; padding: 5px 4px; border-radius: 7px; cursor: pointer; font-size: 13px; }
     .sn-cal:hover { background: #e2e6ee; }
     .sn-cal .bx { width: 16px; height: 16px; border-radius: 4px; border: 2px solid; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 11px; line-height: 1; flex-shrink: 0; }
+    .sn-cal.cur { background: #dbe2f5; box-shadow: inset 3px 0 0 #667eea; }
+    .sn-cal.cur .nm { font-weight: 700; }
+    .sn-cal .pen { font-size: 11px; color: #4f46e5; font-weight: 700; flex-shrink: 0; }
+    .sn-cal .bx:hover { filter: brightness(.9); }
+    .sn-hint { font-size: 11px; color: #6b7280; margin: 6px 2px 0; line-height: 1.5; }
     .sn-cal .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sn-cal.off .nm { color: #9ca3af; }
     .sn-empty { font-size: 12px; color: #9ca3af; padding: 4px; }
@@ -1584,6 +1589,7 @@
     return clipboard.length;
   }
 
+  function setLastCal(id) { lsSet('gcalLastCal', id); if (typeof sideOpen !== 'undefined' && sideOpen && byId('sideCals')) renderSideCals(); }
   function defaultCalendarId() {
     const writable = gcalCalendars.filter(c => c.role === 'owner' || c.role === 'writer');
     const last = lsGet('gcalLastCal');
@@ -2197,7 +2203,7 @@
     const kind = opts.task ? 'task' : (opts.kind === 'task' ? 'task' : 'event');
     // The calendar / task list of the item you just clicked becomes the default for the next NEW item
     // (read-only calendars are skipped, since nothing can be created there)
-    if (opts.event && canEditCalendar(opts.event.calendarId)) lsSet('gcalLastCal', opts.event.calendarId);
+    if (opts.event && canEditCalendar(opts.event.calendarId)) setLastCal(opts.event.calendarId);
     if (opts.task && opts.task.listId) lsSet('gcalLastTaskList', opts.task.listId);
     const readonly = !!opts.event && !canEditCalendar(opts.event.calendarId);
     itemModalState = { editing, kind, event: opts.event || null, task: opts.task || null,
@@ -2350,7 +2356,7 @@
         const mid = st.event.recurringEventId || st.event.id;
         try {
           await gcalApi('POST', `${base}${encodeURIComponent(st.event.calendarId)}/events/${encodeURIComponent(mid)}/move?destination=${encodeURIComponent(moveDest)}`);
-          if (canEditCalendar(moveDest)) lsSet('gcalLastCal', moveDest);
+          if (canEditCalendar(moveDest)) setLastCal(moveDest);
         } catch (err) {
           if (/organizer/i.test(String(err && err.message))) throw new Error('Google does not allow moving this event to another calendar (you are not its organizer, or it is an invitation).');
           throw err;
@@ -2465,7 +2471,7 @@
     byId('imAllDay').addEventListener('change', updateItemModalUI);
     // remember what the user picks while creating something new (editing an existing item does not change it)
     byId('imCal').addEventListener('change', () => {
-      if (itemModalState && !itemModalState.editing && byId('imCal').value) lsSet('gcalLastCal', byId('imCal').value);
+      if (itemModalState && !itemModalState.editing && byId('imCal').value) setLastCal(byId('imCal').value);
     });
     byId('imList').addEventListener('change', () => {
       if (itemModalState && !itemModalState.editing && byId('imList').value) lsSet('gcalLastTaskList', byId('imList').value);
@@ -3027,7 +3033,7 @@
         if (e.shiftKey) { toggleSelect(item.kind, item.raw); return; }   // Shift+click: add to / remove from the selection
         selectOnly(item.kind, item.raw);                                 // single click: just select
         // the calendar / task list of the item you clicked becomes the default for the next NEW item
-        if (item.kind === 'event' && canEditCalendar(item.raw.calendarId)) lsSet('gcalLastCal', item.raw.calendarId);
+        if (item.kind === 'event' && canEditCalendar(item.raw.calendarId)) setLastCal(item.raw.calendarId);
         if (item.kind === 'task' && item.raw.listId) lsSet('gcalLastTaskList', item.raw.listId);
       });
       el.addEventListener('dblclick', e => {                              // double click: open it for viewing / editing
@@ -3462,11 +3468,21 @@
     const box = byId('sideCals');
     if (!gcalCalendars.length) { box.innerHTML = '<div class="sn-title">Calendars</div><div class="sn-empty">Sign in to see your calendars.</div>'; return; }
     const allOn = gcalCalendars.every(c => c.active);
+    const curId = defaultCalendarId();
     box.innerHTML = `<div class="sn-title"><span>Calendars</span><button id="snAll">${allOn ? 'Hide all' : 'Show all'}</button></div>` +
-      gcalCalendars.map((c, i) => `<div class="sn-cal ${c.active ? '' : 'off'}" data-cal="${i}" title="${esc(c.summary)}">
-        <span class="bx" style="border-color:${esc(c.color)};background:${c.active ? esc(c.color) : 'transparent'}">${c.active ? '✓' : ''}</span>
-        <span class="nm">${esc(c.summary)}</span></div>`).join('');
-    box.querySelectorAll('[data-cal]').forEach(el => el.addEventListener('click', () => toggleCalendar(gcalCalendars[+el.dataset.cal])));
+      gcalCalendars.map((c, i) => `<div class="sn-cal ${c.active ? '' : 'off'} ${c.id === curId ? 'cur' : ''}" data-cal="${i}" title="${esc(c.summary)}${canEditCalendar(c.id) ? ' — click the name to add new events here' : ' (read-only)'}">
+        <span class="bx" data-vis="${i}" title="Show / hide" style="border-color:${esc(c.color)};background:${c.active ? esc(c.color) : 'transparent'}">${c.active ? '✓' : ''}</span>
+        <span class="nm">${esc(c.summary)}</span>${c.id === curId ? '<span class="pen" title="New events go to this calendar">✎ new</span>' : ''}</div>`).join('') +
+      '<div class="sn-hint">Click a name to add new events to that calendar. Click the colored box to show / hide it.</div>';
+    box.querySelectorAll('[data-cal]').forEach(el => el.addEventListener('click', e => {
+      const cal = gcalCalendars[+el.dataset.cal];
+      if (e.target.closest('[data-vis]')) { toggleCalendar(cal); return; }          // the colored box: show / hide
+      if (!canEditCalendar(cal.id)) { showToast(`"${cal.summary}" is read-only — pick another calendar for new events`); return; }
+      setLastCal(cal.id);                                                            // the name: current calendar for new events
+      showToast(`New events will go to "${cal.summary}"`);
+      if (itemModalState && !itemModalState.editing && itemModalState.kind === 'event' && byId('imCal')) byId('imCal').value = cal.id;   // a new-event form follows the choice
+      if (!cal.active) toggleCalendar(cal);                                          // make sure what you add is visible
+    }));
     byId('snAll').addEventListener('click', () => {
       gcalCalendars.forEach(c => { c.active = !allOn; });
       gcalSaveState(); gcalRenderCalendarChips();
