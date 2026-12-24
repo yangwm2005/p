@@ -535,6 +535,11 @@
     body.split .app { max-width: none; margin: 0; width: calc(50vw - 16px); }
     body.split .drawer { width: 50vw; box-shadow: none; border-left: 1px solid #e5e7eb; }
     body.split .time-body { max-height: calc(100vh - 300px); }
+    .drawer-mini { display: none; flex-shrink: 0; padding: 18px 22px 10px; border-bottom: 1px solid #eef0f5; }
+    .drawer.has-mini .drawer-mini { display: block; }
+    .drawer-mini #miniCal { max-width: 330px; margin-left: auto; }
+    .sn-toggle { cursor: pointer; user-select: none; } .sn-toggle:hover { color: #374151; }
+    .sn-cur { font-size: 12px; color: #4b5563; padding: 2px 4px 0; } .sn-cur b { color: #111827; }
     .drawer-empty { display: none; flex: 1; align-items: center; justify-content: center; text-align: center; color: #9ca3af; padding: 24px; font-size: 14px; line-height: 1.8; }
     .drawer.empty .drawer-empty { display: flex; }
     .drawer.empty .drawer-head, .drawer.empty .drawer-body, .drawer.empty .drawer-foot { display: none; }
@@ -827,6 +832,7 @@
 <!-- Right-side drawer: view / edit / create events and tasks -->
 <aside class="drawer" id="itemDrawer" aria-hidden="true">
   <div class="drawer-bar" id="drBar"></div>
+  <div class="drawer-mini" id="drMiniHost"></div>
   <div class="drawer-empty" id="drEmpty">Click an event or task<br>to view or edit it here,<br>or press ＋ New.</div>
   <div class="drawer-head">
     <span class="drawer-kind" id="imHeading">Event</span>
@@ -931,7 +937,8 @@
   let gcalTaskLists = [];     // [{id,title}]
   let itemModalState = null;  // state of the New/Edit modal
   let splitDay = false;       // Day view: dock the details panel as the right half of the window
-  try { splitDay = localStorage.getItem('gcalSplitDay') === '1'; } catch(e) {}
+  splitDay = true;   // Day view opens with the details panel docked on the right, like macOS Calendar
+  try { splitDay = localStorage.getItem('gcalSplitDay') !== '0'; } catch(e) {}
   let pendingSlide = 0;       // direction of the last week/day/month change, used for the slide animation
   let rollingWeek = false;    // Week view starts on 'currentDate' (set by day-by-day scrolling) instead of on Sunday
   let justDragged = false;    // swallows the click that follows a drag
@@ -2320,6 +2327,7 @@
 
   function syncDrawerLayout() {
     const active = splitActive();
+    const wasHosted = byId('itemDrawer').classList.contains('has-mini');
     document.body.classList.toggle('split', active);
     const drawer = byId('itemDrawer');
     if (active) {
@@ -2335,6 +2343,7 @@
     }
     // on wide windows the calendar makes room for the open panel; on narrow ones the panel overlays it
     document.body.classList.toggle('drawer-open', drawer.classList.contains('open') && window.innerWidth >= 900);
+    if (placeMini() !== wasHosted) renderSideNav();
     const sb = byId('splitBtn');
     sb.classList.toggle('hidden', !splitCanShow());
     sb.classList.toggle('on', splitDay);
@@ -3497,11 +3506,15 @@
     if (!gcalCalendars.length) { box.innerHTML = '<div class="sn-title">Calendars</div><div class="sn-empty">Sign in to see your calendars.</div>'; return; }
     const allOn = gcalCalendars.every(c => c.active);
     const curId = defaultCalendarId();
-    box.innerHTML = `<div class="sn-title"><span>Calendars</span><button id="snAll">${allOn ? 'Hide all' : 'Show all'}</button></div>` +
-      gcalCalendars.map((c, i) => `<div class="sn-cal ${c.active ? '' : 'off'} ${c.id === curId ? 'cur' : ''}" data-cal="${i}" title="${esc(c.summary)}${canEditCalendar(c.id) ? ' — click the name to add new events here' : ' (read-only)'}">
+    const open = lsGet('gcalCalsOpen') === '1';           // the list starts folded away
+    const curCal = gcalCalendars.find(c => c.id === curId);
+    box.innerHTML = `<div class="sn-title"><span class="sn-toggle" id="snToggle" title="Show / hide the calendar list">${open ? '▾' : '▸'} Calendars (${gcalCalendars.filter(c => c.active).length}/${gcalCalendars.length})</span>${open ? `<button id="snAll">${allOn ? 'Hide all' : 'Show all'}</button>` : ''}</div>` +
+      (open ? '' : (curCal ? `<div class="sn-cur">✎ New events: <b>${esc(curCal.summary)}</b></div>` : '')) +
+      (!open ? '' : gcalCalendars.map((c, i) => `<div class="sn-cal ${c.active ? '' : 'off'} ${c.id === curId ? 'cur' : ''}" data-cal="${i}" title="${esc(c.summary)}${canEditCalendar(c.id) ? ' — click the name to add new events here' : ' (read-only)'}">
         <span class="bx" data-vis="${i}" title="Show / hide" style="border-color:${esc(c.color)};background:${c.active ? esc(c.color) : 'transparent'}">${c.active ? '✓' : ''}</span>
         <span class="nm">${esc(c.summary)}</span>${c.id === curId ? '<span class="pen" title="New events go to this calendar">✎ new</span>' : ''}</div>`).join('') +
-      '<div class="sn-hint">Click a name to add new events to that calendar. Click the colored box to show / hide it.</div>';
+      '<div class="sn-hint">Click a name to add new events to that calendar. Click the colored box to show / hide it.</div>');
+    byId('snToggle').addEventListener('click', () => { lsSet('gcalCalsOpen', open ? '0' : '1'); renderSideCals(); });
     box.querySelectorAll('[data-cal]').forEach(el => el.addEventListener('click', e => {
       const cal = gcalCalendars[+el.dataset.cal];
       if (e.target.closest('[data-vis]')) { toggleCalendar(cal); return; }          // the colored box: show / hide
@@ -3511,17 +3524,28 @@
       if (itemModalState && !itemModalState.editing && itemModalState.kind === 'event' && byId('imCal')) byId('imCal').value = cal.id;   // a new-event form follows the choice
       if (!cal.active) toggleCalendar(cal);                                          // make sure what you add is visible
     }));
-    byId('snAll').addEventListener('click', () => {
+    if (byId('snAll')) byId('snAll').addEventListener('click', () => {
       gcalCalendars.forEach(c => { c.active = !allOn; });
       gcalSaveState(); gcalRenderCalendarChips();
       if (!allOn && isAuthorized) gcalFetchEvents(); else render();
     });
   }
 
+  // In the docked Day view the small month lives at the top of the right-hand panel (as in macOS Calendar); otherwise in the ☰ sidebar
+  function placeMini() {
+    const mini = byId('miniCal'), host = byId('drMiniHost'), nav = byId('sideNav');
+    if (!mini || !host || !nav) return false;
+    const want = splitActive();
+    if (want && mini.parentNode !== host) host.appendChild(mini);
+    if (!want && mini.parentNode !== nav) nav.insertBefore(mini, nav.firstChild);
+    byId('itemDrawer').classList.toggle('has-mini', want);
+    return want;
+  }
   function renderSideNav() {
-    if (!sideOpen || !byId('miniCal')) return;
-    renderMiniCal();
-    renderSideCals();
+    const hosted = placeMini();
+    if (!byId('miniCal')) return;
+    if (hosted || sideOpen) renderMiniCal();
+    if (sideOpen) renderSideCals();
   }
 
   function enterView() {
