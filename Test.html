@@ -645,6 +645,7 @@
     /* ── Selection bar ── */
     #selBar { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 2500; background: #111827; color: #fff; border-radius: 12px; padding: 8px 10px 8px 16px; display: none; align-items: center; gap: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.35); font-size: 13px; }
     #selBar.show { display: flex; }
+    @media (min-width: 900px) { body.drawer-open #selBar { left: calc((100vw - 420px) / 2); } body.drawer-open.split #selBar { left: 25vw; } body.side-open.split #selBar { left: calc(33.3334vw + 16.667vw); } }
     #selBar button { border: none; border-radius: 8px; padding: 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer; background: #374151; color: #fff; }
     #selBar button:hover { background: #4b5563; }
     #selBar button.danger { background: #dc2626; } #selBar button.danger:hover { background: #b91c1c; }
@@ -1518,7 +1519,7 @@
     const bar = byId('selBar');
     if (!bar) return;
     const copied = clipboard.length > 0 && selected.size > 0 && selSig() === copiedSig;
-    bar.classList.toggle('show', pasteArmed || selected.size > 1 || (selected.size === 1 && !itemModalState));
+    bar.classList.toggle('show', pasteArmed || selected.size > 1 || (selected.size === 1 && (!itemModalState || copied)));   // with the edit panel open the bar only appears after Copy
     bar.classList.toggle('armed', pasteArmed);
     bar.classList.toggle('copied', copied && !pasteArmed);
     const showOpts = clipboard.length > 0 && (pasteArmed || copied) && clipboard.some(i => i.kind === 'event');
@@ -2250,6 +2251,21 @@
     updateDrawerFooter();
   }
 
+  // one click: select the item and slide the edit panel open (Shift / ⌘ / Ctrl+click still build a multi-selection)
+  let lastClickOpenAt = 0;
+  // a double click on an item = click (opens the panel, the calendar may shift) + click: never let the 2nd half create / close anything
+  document.addEventListener('dblclick', e => { if (Date.now() - lastClickOpenAt < 700) { e.stopPropagation(); e.preventDefault(); } }, true);
+  function clickOpen(kind, raw) {
+    const st = itemModalState;
+    const same = !!st && st.editing && (kind === 'task' ? (st.task && st.task.id === raw.id && st.task.listId === raw.listId) : (st.event && st.event.id === raw.id && st.event.calendarId === raw.calendarId));
+    if (!same) {
+      lastClickOpenAt = Date.now();
+      openItemModal(kind === 'task' ? { task: raw } : { event: raw });
+      const now = itemModalState;
+      if (!now || !now.editing || (kind === 'task' ? !(now.task && now.task.id === raw.id) : !(now.event && now.event.id === raw.id))) return;   // e.g. you chose to keep unsaved edits
+    }
+    selectOnly(kind, raw);
+  }
   function openItemModal(opts, force) {
     opts = opts || {};
     if (!isAuthorized) { alert('Please sign in with Google first.'); return; }
@@ -2507,7 +2523,7 @@
     document.addEventListener('mousedown', e => { downInside = !!e.target.closest('#itemDrawer'); openAtDown = !!itemModalState; }, true);
     document.addEventListener('click', e => {
       // only a click that STARTED while the panel was already open can close it (the click that opens it must not)
-      if (!itemModalState || !openAtDown || splitActive() || pasteArmed || downInside) return;
+      if (!itemModalState || !openAtDown || splitActive() || pasteArmed || downInside || e.detail > 1 || Date.now() - lastClickOpenAt < 700) return;
       const t = e.target;
       if (!t || !t.isConnected) return;
       if (t.closest('#itemDrawer, [data-item], .board-card, .task-row, #selBar, #pasteTip, .modal, dialog, #sideNav, .toast')) return;
@@ -3089,7 +3105,8 @@
           return;
         }
         if (e.shiftKey) { toggleSelect(item.kind, item.raw); return; }   // Shift+click: add to / remove from the selection
-        selectOnly(item.kind, item.raw);                                 // single click: just select
+        if (e.metaKey || e.ctrlKey) return;
+        clickOpen(item.kind, item.raw);                                  // single click: select + open the edit panel
         // the calendar / task list of the item you clicked becomes the default for the next NEW item
         if (item.kind === 'event' && canEditCalendar(item.raw.calendarId)) setLastCal(item.raw.calendarId);
         if (item.kind === 'task' && item.raw.listId) lsSet('gcalLastTaskList', item.raw.listId);
@@ -3100,8 +3117,7 @@
         const item = renderedItems[+el.dataset.item];
         if (!item) return;
         const sel = window.getSelection && window.getSelection(); if (sel) sel.removeAllRanges();
-        selectOnly(item.kind, item.raw);
-        openItemModal(item.kind === 'task' ? { task: item.raw } : { event: item.raw });
+        clickOpen(item.kind, item.raw);
       });
     });
   }
@@ -3452,8 +3468,7 @@
     });
     list.querySelectorAll('[data-edit-task]').forEach(el => {
       const t = () => googleTasks[+el.dataset.editTask];
-      el.addEventListener('click', () => { selectOnly('task', t()); if (t().listId) lsSet('gcalLastTaskList', t().listId); });   // single click: select
-      el.addEventListener('dblclick', () => { selectOnly('task', t()); openItemModal({ task: t() }); });                           // double click: edit
+      el.addEventListener('click', e => { if (e.shiftKey) { toggleSelect('task', t()); return; } clickOpen('task', t()); if (t().listId) lsSet('gcalLastTaskList', t().listId); });   // single click: select + edit
     });
   }
 
@@ -3764,13 +3779,8 @@
       card.addEventListener('click', e => {
         if (e.target.closest('[data-bcheck]')) return;
         if (e.shiftKey) { toggleSelect('task', t); return; }
-        selectOnly('task', t);                                          // single click: select
+        clickOpen('task', t);                                           // single click: select + open the edit panel
         if (t.listId) lsSet('gcalLastTaskList', t.listId);
-      });
-      card.addEventListener('dblclick', e => {                            // double click: edit
-        if (e.target.closest('[data-bcheck]') || e.shiftKey) return;
-        selectOnly('task', t);
-        openItemModal({ task: t });
       });
       card.addEventListener('dragstart', e => {
         boardDrag = t;
