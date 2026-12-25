@@ -587,7 +587,10 @@
     .bm-seg button.on { background: #667eea; color: #fff; }
     .bm-nav { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: #374151; }
     .bm-nav button { border: 1px solid #d1d5db; background: #fff; border-radius: 7px; padding: 3px 10px; cursor: pointer; font-size: 13px; }
-    .board.week .board-col { flex: 1 1 0; width: auto; min-width: 128px; max-width: none; }
+    .board.week { scroll-snap-type: x proximity; scroll-padding-left: 12px; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; position: relative; }
+    .board.week .board-col { flex: 0 0 236px; width: 236px; min-width: 236px; max-width: 236px; scroll-snap-align: start; }
+    .board.week .board-col.wk-start { margin-left: 10px; box-shadow: -7px 0 0 -4px #667eea66; }
+    .board.week .board-col-head .wk { font-size: 10px; font-weight: 700; color: #4f46e5; background: #e0e7ff; border-radius: 6px; padding: 0 5px; margin-left: 6px; }
     .board.week .board-col.today-col { background: #e3ebff; box-shadow: inset 0 0 0 2px #667eea55; }
     .board.week .board-col.overdue .board-col-head { color: #b91c1c; }
     .board.week .board-col-head small { font-weight: 500; color: #6b7280; margin-left: 4px; }
@@ -997,7 +1000,7 @@
   let boardDrag = null;       // task being dragged
   let boardKeepAdd = null;    // keep the quick-add box open on this list after adding
   try { boardShowDone = localStorage.getItem('gcalBoardDone') === '1'; } catch(e) {}
-  let boardMode = 'lists', boardShowNoDate = false, boardWeekStart = null, boardKeepAddDay = null;   // Board layouts: 'lists' (status columns) or 'week' (Mon–Sun)
+  let boardMode = 'lists', boardShowNoDate = false, boardRangeStart = null, boardWeeks = 60, boardAnchor = null, boardKeepAddDay = null;   // Board layouts: 'lists' (status columns) or 'week' (Mon–Sun)
   try { boardMode = localStorage.getItem('gcalBoardMode') === 'week' ? 'week' : 'lists'; boardShowNoDate = localStorage.getItem('gcalBoardNoDate') === '1'; } catch(e) {}
   const mondayOf = d => { const m = new Date(d); m.setHours(0, 0, 0, 0); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m; };
   let boardShowDue = true;    // Today / This week columns
@@ -3835,30 +3838,32 @@
     const seg = `<span class="bm-seg"><button data-bmode="lists" class="${boardMode === 'lists' ? 'on' : ''}">Lists</button><button data-bmode="week" class="${boardMode === 'week' ? 'on' : ''}" title="Seven day columns, Monday to Sunday">Week · Mon–Sun</button></span>`;
     let html;
     if (boardMode === 'week') {
-      if (!boardWeekStart) boardWeekStart = mondayOf(new Date());
-      const wEnd = new Date(boardWeekStart); wEnd.setDate(wEnd.getDate() + 6);
-      const f = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      if (!boardRangeStart) { boardRangeStart = mondayOf(new Date()); boardRangeStart.setDate(boardRangeStart.getDate() - 56); }
+      const old = root.querySelector('.board.week'); if (old) boardSaveAnchor(old);
       html = `<div class="board-toolbar">${seg}
-        <span class="bm-nav"><button id="bwPrev" title="Previous week">‹</button><button id="bwToday">This week</button><button id="bwNext" title="Next week">›</button><span>${f(boardWeekStart)} – ${f(wEnd)}, ${wEnd.getFullYear()}</span></span>
+        <span class="bm-nav"><button id="bwPrev" title="Previous week">‹</button><button id="bwToday">This week</button><button id="bwNext" title="Next week">›</button><span id="bwLabel"></span></span>
         <label><input type="checkbox" id="boardShowDone" ${boardShowDone ? 'checked' : ''}> Show completed</label>
         <label><input type="checkbox" id="boardShowNoDate" ${boardShowNoDate ? 'checked' : ''}> No-date column</label>
-        <span class="board-hint">Drag a card to another day to change its due date · click to edit · ＋ adds a task on that day</span>
+        <span class="board-hint">Swipe sideways to move through the weeks · drag a card to another day to change its due date · ＋ adds a task on that day</span>
       </div><div class="board week">`;
-      const todayK = fdk(new Date()), startK = fdk(boardWeekStart);
+      const todayK = fdk(new Date());
+      const rangeStartK = fdk(boardRangeStart);
       const pool = googleTasks.filter(t => !t.completed).concat(boardShowDone ? boardDone : []);
       const byDue = (a, b) => (a.completed ? 1 : 0) - (b.completed ? 1 : 0) || a.order - b.order;
-      const overdue = googleTasks.filter(t => !t.completed && t.due && fdk(t.due) < startK && fdk(t.due) < todayK).sort((a, b) => a.due - b.due);
+      const overdue = googleTasks.filter(t => !t.completed && t.due && fdk(t.due) < rangeStartK && fdk(t.due) < todayK).sort((a, b) => a.due - b.due);
       if (overdue.length) {
         html += `<div class="board-col overdue"><div class="board-col-head"><span>⚠ Overdue</span><span class="board-col-count">${overdue.length}</span></div><div class="board-cards" data-col="__overdue__">`;
         overdue.forEach(t => { html += boardCardHtml(t, true); });
         html += '</div></div>';
       }
-      for (let i = 0; i < 7; i++) {
-        const d = new Date(boardWeekStart); d.setDate(d.getDate() + i);
-        const k = fdk(d);
-        const items = pool.filter(t => t.due && fdk(t.due) === k).sort(byDue);
+      const byDay = {};
+      pool.forEach(t => { if (t.due) (byDay[fdk(t.due)] = byDay[fdk(t.due)] || []).push(t); });
+      for (let i = 0; i < boardWeeks * 7; i++) {
+        const d = new Date(boardRangeStart); d.setDate(d.getDate() + i);
+        const k = fdk(d), dow = (d.getDay() + 6) % 7;
+        const items = (byDay[k] || []).sort(byDue);
         const nm = d.toLocaleDateString('en-US', { weekday: 'short' });
-        html += `<div class="board-col${k === todayK ? ' today-col' : ''}${i >= 5 ? ' weekend' : ''}"><div class="board-col-head"><span>${nm}<small>${d.getMonth() + 1}/${d.getDate()}</small></span><span class="board-col-count">${items.length}</span></div><div class="board-cards" data-col="__day__${k}">`;
+        html += `<div class="board-col${k === todayK ? ' today-col' : ''}${dow >= 5 ? ' weekend' : ''}${dow === 0 ? ' wk-start' : ''}" data-dkey="${k}"><div class="board-col-head"><span>${nm}<small>${d.getMonth() + 1}/${d.getDate()}</small>${dow === 0 ? `<span class="wk">W${isoWeek(d)}</span>` : ''}</span><span class="board-col-count">${items.length}</span></div><div class="board-cards" data-col="__day__${k}">`;
         items.forEach(t => { html += boardCardHtml(t, true); });
         html += `</div><button class="board-add" data-addday="${k}">＋ Add task</button></div>`;
       }
@@ -3872,6 +3877,7 @@
       root.innerHTML = html;
       applySelection();
       wireBoardCommon(root);
+      boardInitScroll(root.querySelector('.board.week'));
       return;
     }
     html = `<div class="board-toolbar">${seg}
@@ -3923,14 +3929,63 @@
     wireBoardCommon(root);
   }
 
+  const isoWeek = d => { const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); const n = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - n); return Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 86400000 + 1) / 7); };
+  // The week board is one long strip of day columns you can swipe through; the anchor remembers where you are across redraws
+  function boardSaveAnchor(board) {
+    const bl = board.getBoundingClientRect().left + 12;
+    const cols = board.querySelectorAll('.board-col[data-dkey]');
+    for (const c of cols) { const r = c.getBoundingClientRect(); if (r.right > bl + 20) { boardAnchor = { key: c.dataset.dkey, off: bl - r.left }; return; } }
+  }
+  function boardScrollToKey(board, key, smooth) {
+    const col = board.querySelector(`.board-col[data-dkey="${key}"]`); if (!col) return false;
+    const delta = col.getBoundingClientRect().left - (board.getBoundingClientRect().left + 12);
+    board.scrollTo({ left: board.scrollLeft + delta, behavior: smooth ? 'smooth' : 'auto' });
+    return true;
+  }
+  function boardUpdateLabel(board) {
+    if (!boardAnchor || !byId('bwLabel')) return;
+    const a = pdk(boardAnchor.key), z = new Date(a); z.setDate(z.getDate() + 6);
+    const f = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    byId('bwLabel').textContent = `${f(a)} – ${f(z)}, ${z.getFullYear()}`;
+  }
+  let boardScrollT = null;
+  function boardInitScroll(board) {
+    if (!board) return;
+    const key = boardAnchor ? boardAnchor.key : fdk(mondayOf(new Date()));
+    board.style.scrollSnapType = 'none';                                  // jump to the remembered spot without snapping
+    boardScrollToKey(board, key, false);
+    if (boardAnchor && boardAnchor.off) board.scrollLeft -= boardAnchor.off;
+    boardSaveAnchor(board); boardUpdateLabel(board);
+    requestAnimationFrame(() => { board.style.scrollSnapType = ''; });
+    let raf = 0;
+    board.addEventListener('scroll', () => {
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; boardSaveAnchor(board); boardUpdateLabel(board); });
+      clearTimeout(boardScrollT);
+      boardScrollT = setTimeout(() => {                                    // scrolling stopped near an end: lay out more weeks
+        const cw = 246, left = board.scrollLeft, right = board.scrollWidth - board.clientWidth - left;
+        if (left < cw * 3) { boardRangeStart.setDate(boardRangeStart.getDate() - 28); boardWeeks += 4; renderBoardView(); }
+        else if (right < cw * 3) { boardWeeks += 4; renderBoardView(); }
+      }, 220);
+    }, { passive: true });
+  }
+  function boardJumpWeeks(n) {
+    const board = document.querySelector('.board.week'); if (!board || !boardAnchor) return;
+    const a = pdk(boardAnchor.key);
+    const mon = mondayOf(a);
+    if (n < 0) { if (fdk(mon) === boardAnchor.key) mon.setDate(mon.getDate() - 7); } else mon.setDate(mon.getDate() + 7);
+    boardScrollToKey(board, fdk(mon), true);
+  }
   function wireBoardCommon(root) {
     root.querySelectorAll('[data-bmode]').forEach(b => b.addEventListener('click', () => {
       boardMode = b.dataset.bmode;
       try { localStorage.setItem('gcalBoardMode', boardMode); } catch(err) {}
       renderBoardView();
     }));
-    const shiftWeek = n => { boardWeekStart = n === 0 ? mondayOf(new Date()) : new Date(boardWeekStart.getFullYear(), boardWeekStart.getMonth(), boardWeekStart.getDate() + 7 * n); renderBoardView(); };
-    if (byId('bwPrev')) { byId('bwPrev').addEventListener('click', () => shiftWeek(-1)); byId('bwNext').addEventListener('click', () => shiftWeek(1)); byId('bwToday').addEventListener('click', () => shiftWeek(0)); }
+    if (byId('bwPrev')) {
+      byId('bwPrev').addEventListener('click', () => boardJumpWeeks(-1));
+      byId('bwNext').addEventListener('click', () => boardJumpWeeks(1));
+      byId('bwToday').addEventListener('click', () => { const b = document.querySelector('.board.week'); if (b) boardScrollToKey(b, fdk(mondayOf(new Date())), true); });
+    }
     if (byId('boardShowNoDate')) byId('boardShowNoDate').addEventListener('change', e => { boardShowNoDate = e.target.checked; try { localStorage.setItem('gcalBoardNoDate', boardShowNoDate ? '1' : '0'); } catch(err) {} renderBoardView(); });
     // ＋ Add task on a day column
     root.querySelectorAll('[data-addday]').forEach(btn => btn.addEventListener('click', () => {
