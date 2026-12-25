@@ -5601,7 +5601,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.16 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.17 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -7542,7 +7542,8 @@ function insertNewCheckboxLine(currentLine) {
                 bgColor: n.bgColor,
                 remind: n.remind,
                 remindDone: n.remindDone,
-                remindFrom: n.remindFrom
+                remindFrom: n.remindFrom,
+                gtaskId: n.gtaskId
             };
         }
         window.cloneOutlineNodeDeep = cloneNodeWithFreshIds;
@@ -9810,6 +9811,7 @@ function insertNewCheckboxLine(currentLine) {
                     const sb = serializedBlock(block);
                     if (sb) { writeClipboard(tableAsText(sb.data)); setStatus('Table copied as text'); }
                 });
+                item('📥 Import from Google Tasks…', function () { window.__openGoogleImport(block); });
                 item('📅 Send to Google Calendar / Tasks…', function () {
                     const sb = serializedBlock(block);
                     if (sb) window.__openGoogleSend(entriesFromTableData(sb.data), document.getElementById('pageTitle') ? document.getElementById('pageTitle').innerText.trim() : 'Notes');
@@ -10440,6 +10442,7 @@ function insertNewCheckboxLine(currentLine) {
   for(var j=i+1;j<entries.length&&entries[j].depth>d&&!entries[j].heading;j++){var e=entries[j];out.push('  '.repeat(e.depth-d-1)+(e.checkbox?(e.done?'☑ ':'☐ '):'• ')+e.text);}
   return out.join('\n');
  }
+ window.__gs={connect:connect,api:api,fresh:fresh,ls:ls,reset:function(){token=null;acct=null;}};
  window.__openGoogleSend=function(entries,title){
   var old=document.getElementById('gsendOverlay');if(old)old.remove();
   entries=(entries||[]);
@@ -10510,6 +10513,131 @@ function insertNewCheckboxLine(currentLine) {
     if(wantTask)chain=chain.then(function(){var t={title:e.text,notes:desc||undefined,due:day+'T00:00:00.000Z'};if(done)t.status='completed';return api('https://tasks.googleapis.com/tasks/v1/lists/'+encodeURIComponent(listId)+'/tasks',{method:'POST',body:JSON.stringify(t)}).then(function(){okT++;}).catch(function(x){errs.push('Task "'+e.text.slice(0,30)+'": '+x.message);});});
    });
    chain.then(function(){$('#gsSend').disabled=false;var m=[];if(wantCal)m.push(okC+' calendar event'+(okC===1?'':'s'));if(wantTask)m.push(okT+' task'+(okT===1?'':'s'));say('Sent '+m.join(' + ')+'.'+(errs.length?'\n'+errs.slice(0,4).join('\n'):''),!!errs.length);});
+  };
+ };
+})();
+</script>
+
+<!-- Import tasks from Google Tasks into a table (or by due date into day tables of a WeekNN project) -->
+<script>
+(function(){
+ var MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'],DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+ function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+ function ymd(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+ function dayKey(s){var p=s.split('-'),d=new Date(+p[0],+p[1]-1,+p[2]);return MN[d.getMonth()]+' '+d.getDate()+' '+DN[d.getDay()];}
+ function short(s){var p=s.split('-');return MN[+p[1]-1]+' '+(+p[2]);}
+ function uid(){return 'n'+Math.random().toString(36).slice(2,10);}
+ function mondayOf(d){var x=new Date(d.getFullYear(),d.getMonth(),d.getDate());x.setDate(x.getDate()-((x.getDay()+6)%7));return x;}
+ window.__openGoogleImport=function(block){
+  var gs=window.__gs;if(!gs){alert('Google connection is not ready.');return;}
+  var old=document.getElementById('gimpOverlay');if(old)old.remove();
+  var cells=[].slice.call((block||document).querySelectorAll('td')).map(function(td){var t=td.querySelector('.cell-title'),r=td.querySelector('.outline-root');return r&&r.id?{title:(t&&t.textContent.trim())||'(untitled)',rootId:r.id}:null;}).filter(Boolean);
+  if(!cells.length){alert('This table has no cell to import into.');return;}
+  var pn=(document.getElementById('pageTitle')||{}).textContent||'';
+  var weekMode=/^\s*week\s*\d+/i.test(pn);
+  var ov=document.createElement('div');ov.id='gimpOverlay';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:99999;display:flex;align-items:center;justify-content:center;padding:12px;';
+  var sel='style="font-size:13px;padding:3px 4px;max-width:100%;color:#222;background:#fff;"';
+  var btn='style="background:#f1f3f6;color:#222;border:1px solid #d5d9e0;border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer;"';
+  ov.innerHTML='<div style="background:#fff;color:#222;border-radius:12px;padding:16px 18px;width:580px;max-width:100%;max-height:92vh;overflow:auto;box-shadow:0 12px 44px rgba(0,0,0,.4);font-family:-apple-system,Segoe UI,Arial,sans-serif;">'+
+   '<h3 style="margin:0 0 8px;font-size:16px;">📥 Import from Google Tasks</h3>'+
+   '<div style="display:grid;grid-template-columns:auto 1fr;gap:8px 10px;align-items:center;font-size:13px;">'+
+   '<span>Task list</span><select id="giList" '+sel+' disabled><option>(connect first)</option></select>'+
+   '<span>Show</span><span><select id="giShow" '+sel+'><option value="open">Open tasks</option><option value="all">Open + completed</option></select> '+
+   '<select id="giDue" '+sel+'><option value="any">any due date</option><option value="today">due today or earlier</option><option value="week">due this week</option><option value="none">no due date</option></select></span>'+
+   '<span>Import into</span><span><select id="giCell" '+sel+'>'+cells.map(function(c,i){return '<option value="'+i+'">'+esc(c.title)+'</option>';}).join('')+'</select></span>'+
+   (weekMode?'<span></span><label style="font-size:13px;"><input type="checkbox" id="giByDay" checked> Put dated tasks into the matching day table of this project (e.g. “Dec 25 Thu”); others go to the cell above</label>':'')+
+   '</div>'+
+   '<div id="giTasks" style="margin-top:10px;max-height:34vh;overflow:auto;border:1px solid #ddd;border-radius:8px;padding:6px 10px;font-size:13px;min-height:40px;color:#777;">Connect Google, then choose a list.</div>'+
+   '<div style="font-size:12px;margin-top:4px;"><a href="#" id="giAll">select all</a> · <a href="#" id="giNone">none</a></div>'+
+   '<div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap;"><button type="button" id="giConnect" '+btn+'>🔑 Connect Google</button><button type="button" id="giSwitch" '+btn+'>👤 Use another account</button>'+
+   '<button type="button" id="giGo" style="background:#3E63DD;color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer;" disabled>Import</button>'+
+   '<button type="button" id="giClose" style="margin-left:auto;background:#6c757d;color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer;">Close</button></div>'+
+   '<div id="giAcct" style="font-size:12px;color:#444;margin-top:8px;"></div><div id="giNote" style="font-size:12px;margin-top:4px;min-height:16px;color:#2a7;white-space:pre-wrap;"></div></div>';
+  document.body.appendChild(ov);
+  var $=function(s){return ov.querySelector(s);},note=$('#giNote'),tasks=[],have={};
+  function say(m,bad){note.style.color=bad?'#c33':'#2a7';note.textContent=m;}
+  function close(){ov.remove();}
+  $('#giClose').onclick=close;ov.addEventListener('mousedown',function(e){if(e.target===ov)close();});
+  function collectHave(){have={};document.querySelectorAll('#tablesContainer .outline-root').forEach(function(r){(function w(t){(t||[]).forEach(function(n){if(n.gtaskId)have[n.gtaskId]=true;w(n.children);});})(window.getOutlineTree&&window.getOutlineTree(r.id));});}
+  function passes(t){
+   var show=$('#giShow').value,due=$('#giDue').value,td=ymd(new Date());
+   if(show==='open'&&t.status==='completed')return false;
+   var d=t.due?t.due.slice(0,10):'';
+   if(due==='none')return !d;
+   if(due==='today')return !!d&&d<=td;
+   if(due==='week'){var m=mondayOf(new Date()),e=new Date(m);e.setDate(e.getDate()+6);return !!d&&d>=ymd(m)&&d<=ymd(e);}
+   return true;
+  }
+  function renderTasks(){
+   collectHave();
+   var rows=tasks.filter(passes).map(function(t){
+    var d=t.due?t.due.slice(0,10):'',dup=!!have[t.id];
+    return '<label style="display:flex;gap:6px;align-items:flex-start;padding:2px 0 2px '+(t.parent?18:0)+'px;'+(dup?'color:#999;':'')+'"><input type="checkbox" data-id="'+esc(t.id)+'" '+(dup?'disabled':'checked')+' style="margin-top:3px;"><span>'+(t.status==='completed'?'☑ ':'☐ ')+esc(t.title||'(no title)')+(d?' <span style="color:#8a5a00;font-size:11px;">⏰ '+short(d)+'</span>':'')+(dup?' <i style="font-size:11px;">already imported</i>':'')+(t.notes?'<div style="font-size:11px;color:#888;white-space:pre-wrap;">'+esc(t.notes.slice(0,120))+'</div>':'')+'</span></label>';
+   }).join('');
+   $('#giTasks').innerHTML=rows||'No tasks match.';$('#giTasks').style.color=rows?'#222':'#777';
+  }
+  ['#giShow','#giDue'].forEach(function(s){$(s).onchange=renderTasks;});
+  $('#giAll').onclick=function(e){e.preventDefault();ov.querySelectorAll('#giTasks input:not([disabled])').forEach(function(b){b.checked=true;});};
+  $('#giNone').onclick=function(e){e.preventDefault();ov.querySelectorAll('#giTasks input').forEach(function(b){b.checked=false;});};
+  function fetchAll(listId){
+   var out=[];
+   function page(tok){return gs.api('https://tasks.googleapis.com/tasks/v1/lists/'+encodeURIComponent(listId)+'/tasks?showCompleted=true&showHidden=true&maxResults=100'+(tok?'&pageToken='+encodeURIComponent(tok):'')).then(function(j){out=out.concat(j.items||[]);return j.nextPageToken?page(j.nextPageToken):out;});}
+   return page('');
+  }
+  function loadTasks(){
+   var id=$('#giList').value;if(!id)return;
+   $('#giTasks').textContent='Loading…';$('#giGo').disabled=true;
+   fetchAll(id).then(function(items){
+    items.sort(function(a,b){return String(a.position||'').localeCompare(String(b.position||''));});
+    tasks=items;gs.ls('giListId',id);renderTasks();$('#giGo').disabled=false;say(items.length+' task'+(items.length===1?'':'s')+' in this list.');
+   }).catch(function(e){$('#giTasks').textContent='';say(e.message,true);});
+  }
+  $('#giList').onchange=loadTasks;
+  function loadLists(){
+   say('Loading your task lists…');
+   gs.api('https://www.googleapis.com/calendar/v3/calendars/primary').then(function(j){if(j.id)$('#giAcct').innerHTML='Account: <b>'+esc(j.id)+'</b>';}).catch(function(){});
+   return gs.api('https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100').then(function(j){
+    var it=j.items||[],s=$('#giList');
+    s.innerHTML=it.map(function(c){return '<option value="'+esc(c.id)+'">'+esc(c.title)+'</option>';}).join('');
+    var p=gs.ls('giListId');if(p&&it.some(function(c){return c.id===p;}))s.value=p;s.disabled=!it.length;
+    $('#giConnect').textContent='🔑 Reconnect';
+    if(!it.length)say('No task lists found.',true);else loadTasks();
+   }).catch(function(e){say(e.message,true);});
+  }
+  function doConnect(force){
+   say('Opening Google sign-in…');
+   if(force){gs.reset();$('#giAcct').textContent='';$('#giGo').disabled=true;}
+   return gs.connect(force).then(loadLists).catch(function(e){say(e.message,true);});
+  }
+  $('#giConnect').onclick=function(){doConnect(false);};$('#giSwitch').onclick=function(){doConnect(true);};
+  if(gs.fresh())loadLists();
+  $('#giGo').onclick=function(){
+   var ids={};ov.querySelectorAll('#giTasks input:checked').forEach(function(b){ids[b.dataset.id]=true;});
+   var chosen=tasks.filter(function(t){return ids[t.id];});
+   if(!chosen.length){say('Tick at least one task.',true);return;}
+   collectHave();
+   var fallback=cells[+$('#giCell').value],byDay=weekMode&&$('#giByDay')&&$('#giByDay').checked;
+   var allCells=[].slice.call(document.querySelectorAll('#tablesContainer td')).map(function(td){var t=td.querySelector('.cell-title'),r=td.querySelector('.outline-root');return r&&r.id?{title:(t&&t.textContent.trim())||'',rootId:r.id}:null;}).filter(Boolean);
+   // nodes, with subtasks nested under their parent task
+   var nodes={};
+   chosen.forEach(function(t){
+    var n={id:uid(),text:t.title||'',html:null,children:[],collapsed:false,checkbox:true,done:t.status==='completed',bold:false,textColor:null,bgColor:null,gtaskId:t.id};
+    String(t.notes||'').split('\n').forEach(function(l){l=l.trim();if(l){var c=uid();n.children.push({id:c,text:l,html:null,children:[],collapsed:false,checkbox:false,done:false,bold:false,textColor:null,bgColor:null});}});
+    nodes[t.id]=n;
+   });
+   var tops=[];
+   chosen.forEach(function(t){if(t.parent&&nodes[t.parent])nodes[t.parent].children.push(nodes[t.id]);else tops.push(t);});
+   var touched={},cnt=0,viaDay=0;
+   tops.forEach(function(t){
+    var target=fallback,d=t.due?t.due.slice(0,10):'';
+    if(byDay&&d){var k=dayKey(d),hit=allCells.filter(function(c){return c.title===k;})[0];if(hit){target=hit;viaDay++;}}
+    window.appendNodeToRoot(target.rootId,nodes[t.id]);touched[target.rootId]=1;cnt++;
+   });
+   Object.keys(touched).forEach(function(r){if(window.rerenderOutlineRoot)window.rerenderOutlineRoot(r);});
+   if(typeof window.scheduleCloudAutoSave==='function')window.scheduleCloudAutoSave();
+   say('Imported '+cnt+' task'+(cnt===1?'':'s')+(byDay?' ('+viaDay+' into day tables)':'')+'.');
+   renderTasks();
   };
  };
 })();
