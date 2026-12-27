@@ -805,6 +805,9 @@
     .gm-from span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .gm-sub { font-size: 13px; color: #111827; line-height: 1.3; margin: 1px 0 2px; word-break: break-word; }
     .gm-snip { font-size: 11.5px; color: #9ca3af; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .gm-body { margin-top: 6px; padding: 8px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 7px; font-size: 12.5px; line-height: 1.5; color: #1f2937; white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto; cursor: text; user-select: text; }
+    .gm-body.err { color: #b91c1c; }
+    .gm-meta { font-size: 11px; color: #6b7280; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid #e5e7eb; }
     .gm-act { display: flex; gap: 5px; margin-top: 5px; }
     .gm-act button { border: 1px solid #c7d2fe; background: #eef2ff; color: #3730a3; font: inherit; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 6px; cursor: pointer; }
     .gm-act button:hover { background: #e0e7ff; }
@@ -1285,7 +1288,7 @@
     clearTimeout(gcalRefreshTimer);
     gcalSetSignedInFlag(false);
     gcalForgetToken();
-    try { ['gcalHintEmail', 'gcalLastCal', 'gcalLastTaskList', 'gcalTagCols', 'gmailTok_v1', 'gmailGranted'].forEach(k => localStorage.removeItem(k)); gmailTok = null; gmailExp = 0; gmailMsgs = []; gmailState = 'idle'; if (typeof setSideTab === 'function') setSideTab('cal'); } catch(e) {}   // forget which account / calendars were used
+    try { ['gcalHintEmail', 'gcalLastCal', 'gcalLastTaskList', 'gcalTagCols', 'gmailTok_v1', 'gmailGranted'].forEach(k => localStorage.removeItem(k)); gmailTok = null; gmailExp = 0; gmailMsgs = []; gmailBodies = {}; gmailOpen = null; gmailState = 'idle'; if (typeof setSideTab === 'function') setSideTab('cal'); } catch(e) {}   // forget which account / calendars were used
     if (gcalAccessToken && window.google?.accounts?.oauth2) {
       window.google.accounts.oauth2.revoke(gcalAccessToken);
     }
@@ -1546,7 +1549,7 @@
   // left sidebar state (declared early: render() can run before the sidebar code below)
   let miniMonth = null, miniSyncKey = '';
   // Gmail inbox state (declared early; read-only, separate token so Calendar sign-in is never affected)
-  let gmailTok = null, gmailExp = 0, gmailMsgs = [], gmailState = 'idle', gmailErr = '', gmailFilter = 'unread', gmailQuery = '', sideTab = 'cal';
+  let gmailBodies = {}, gmailOpen = null, gmailTok = null, gmailExp = 0, gmailMsgs = [], gmailState = 'idle', gmailErr = '', gmailFilter = 'unread', gmailQuery = '', sideTab = 'cal';
   try { const _g = JSON.parse(localStorage.getItem('gmailTok_v1') || 'null'); if (_g && _g.e > Date.now() + 60000) { gmailTok = _g.t; gmailExp = _g.e; } } catch(e) {}
   let sideOpen = false;
   try { sideOpen = localStorage.getItem('gcalSide') === '1'; } catch(e) {}
@@ -3712,6 +3715,37 @@
     }
     return d;
   }
+  // ── read the body of an email inside the app (plain text only: no scripts, no remote images) ──
+  const b64u = d => { try { const bin = atob(String(d || '').replace(/-/g, '+').replace(/_/g, '/')); return new TextDecoder('utf-8').decode(Uint8Array.from(bin, c => c.charCodeAt(0))); } catch(e) { return ''; } };
+  function htmlToText(h) {
+    const doc = new DOMParser().parseFromString(h, 'text/html');
+    doc.querySelectorAll('script,style,head').forEach(n => n.remove());
+    doc.querySelectorAll('br').forEach(n => n.replaceWith('\n'));
+    doc.querySelectorAll('p,div,tr,li,h1,h2,h3,h4,blockquote').forEach(n => n.append('\n'));
+    return (doc.body.textContent || '').replace(/[ \t\u00a0]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  function mailParts(p, out) {
+    out = out || { plain: '', html: '', files: [] };
+    if (!p) return out;
+    if (p.filename && p.body && p.body.attachmentId) out.files.push(p.filename);
+    else if (p.mimeType === 'text/plain' && p.body && p.body.data && !out.plain) out.plain = b64u(p.body.data);
+    else if (p.mimeType === 'text/html' && p.body && p.body.data && !out.html) out.html = b64u(p.body.data);
+    (p.parts || []).forEach(x => mailParts(x, out));
+    return out;
+  }
+  async function gmailRead(id) {
+    if (gmailOpen === id) { gmailOpen = null; renderInbox(); return; }
+    gmailOpen = id;
+    if (!gmailBodies[id]) {
+      renderInbox();
+      try {
+        const m = await gmailApi('messages/' + id + '?format=full');
+        const o = mailParts(m.payload);
+        gmailBodies[id] = { to: hdr(m, 'to'), cc: hdr(m, 'cc'), date: hdr(m, 'date'), files: o.files, text: (o.plain || (o.html ? htmlToText(o.html) : '') || m.snippet || '(empty)').trim() };
+      } catch (e) { gmailBodies[id] = { err: e.message }; }
+    }
+    renderInbox();
+  }
   const gmailLink = id => 'https://mail.google.com/mail/u/0/#all/' + id;
   const hdr = (m, n) => { const h = ((m.payload && m.payload.headers) || []).find(x => x.name.toLowerCase() === n); return h ? h.value : ''; };
   function fromName(f) { const m = String(f).match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>/); return m ? (m[1].trim() || m[2]) : String(f).trim(); }
@@ -3756,7 +3790,7 @@
       const row = (m, i) => `<div class="gm-msg${m.unread ? ' unread' : ''}" draggable="true" data-gm="${i}" title="Click to open this email in Gmail (pop-up window) · drag onto a day to schedule it">
         <div class="gm-from"><span>${esc(m.from)}</span><span>${esc(shortDate(m.ts))}</span></div>
         <div class="gm-sub">${esc(m.subject)}</div><div class="gm-snip">${esc(m.snippet)}</div>
-        <div class="gm-act"><button type="button" data-gtask="${i}">☑ Task</button><button type="button" data-gev="${i}">📅 Event</button></div></div>`;
+        ${gmailOpen === m.id ? gmBodyHtml(m.id) : ''}<div class="gm-act"><button type="button" data-gread="${i}">${gmailOpen === m.id ? '▲ Hide' : '👁 Read'}</button><button type="button" data-gtask="${i}">☑ Task</button><button type="button" data-gev="${i}">📅 Event</button></div></div>`;
       // group by when the email arrived: Today / Yesterday / This week / Last week / Earlier (weeks start on Monday)
       const t0 = new Date(); t0.setHours(0, 0, 0, 0);
       const dayMs = 864e5, today = t0.getTime(), yest = today - dayMs;
@@ -3769,6 +3803,12 @@
     const keep = byId('gmQ') ? byId('gmQ').value : gmailQuery;
     box.innerHTML = `<button type="button" class="gm-connect" id="gmOpenGmail" style="width:100%;margin:0 0 8px">↗ Open Gmail (full mailbox)</button><div class="gm-filters">${f('unread')}${f('starred')}${f('snoozed')}${f('inbox')}<button type="button" data-gf="refresh" title="Reload">🔄</button></div>
       <input class="gm-search" id="gmQ" placeholder="Search mail (Gmail syntax, Enter)" value="${escAttr(keep)}">${list}`;
+  }
+  function gmBodyHtml(id) {
+    const b = gmailBodies[id];
+    if (!b) return '<div class="gm-body"><i>Loading…</i></div>';
+    if (b.err) return `<div class="gm-body err">${esc(b.err)}</div>`;
+    return `<div class="gm-body"><div class="gm-meta">To: ${esc(b.to)}${b.cc ? '<br>Cc: ' + esc(b.cc) : ''}<br>${esc(b.date)}</div>${esc(b.text)}${b.files.length ? '<div class="gm-meta" style="margin-top:6px">📎 ' + b.files.map(esc).join(', ') + '</div>' : ''}</div>`;
   }
   function gmailPrefill(m) {
     return { title: m.subject, notes: `✉ ${m.subject} — from ${m.from}\n${gmailLink(m.id)}` };
@@ -3788,6 +3828,8 @@
     if (e.target.closest('#gmConnect')) { gmailConnect(); return; }
     const gf = e.target.closest('[data-gf]');
     if (gf) { if (gf.dataset.gf === 'refresh') { gmailLoad(); return; } gmailFilter = gf.dataset.gf; gmailQuery = ''; gmailLoad(); return; }
+    const rb = e.target.closest('[data-gread]'); if (rb) { gmailRead(gmailMsgs[+rb.dataset.gread].id); return; }
+    if (e.target.closest('.gm-body')) return;
     const tb = e.target.closest('[data-gtask]'); if (tb) { gmailMakeTask(gmailMsgs[+tb.dataset.gtask]); return; }
     const eb = e.target.closest('[data-gev]'); if (eb) { gmailMakeEvent(gmailMsgs[+eb.dataset.gev]); return; }
     if (e.target.closest('#gmOpenGmail')) { openMailPopup('https://mail.google.com/mail/u/0/#inbox'); return; }
