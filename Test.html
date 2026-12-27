@@ -810,6 +810,7 @@
     .gm-meta { font-size: 11px; color: #6b7280; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid #e5e7eb; }
     .gm-act { display: flex; gap: 5px; margin-top: 5px; }
     .gm-act button { border: 1px solid #c7d2fe; background: #eef2ff; color: #3730a3; font: inherit; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 6px; cursor: pointer; }
+    .gm-icons { margin-top: 6px; }
     .gm-act button:hover { background: #e0e7ff; }
     .gm-note { font-size: 12px; color: #6b7280; line-height: 1.45; padding: 4px 2px; }
     .gm-note.err { color: #b91c1c; }
@@ -1550,7 +1551,7 @@
   let miniMonth = null, miniSyncKey = '';
   // Gmail inbox state (declared early; read-only, separate token so Calendar sign-in is never affected)
   let gmailBodies = {}, gmailOpen = null, gmailTok = null, gmailExp = 0, gmailMsgs = [], gmailState = 'idle', gmailErr = '', gmailFilter = 'unread', gmailQuery = '', sideTab = 'cal';
-  try { const _g = JSON.parse(localStorage.getItem('gmailTok_v1') || 'null'); if (_g && _g.e > Date.now() + 60000) { gmailTok = _g.t; gmailExp = _g.e; } } catch(e) {}
+  try { const _g = JSON.parse(localStorage.getItem('gmailTok_v1') || 'null'); if (_g && _g.v === 2 && _g.e > Date.now() + 60000) { gmailTok = _g.t; gmailExp = _g.e; } } catch(e) {}
   let sideOpen = false;
   try { sideOpen = localStorage.getItem('gcalSide') === '1'; } catch(e) {}
   let clipboard = [];           // snapshots that were copied
@@ -3680,14 +3681,14 @@
   // ============================================================
   // Gmail inbox panel (read-only) + email → task / event
   // ============================================================
-  const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
-  function gmailSave() { try { localStorage.setItem('gmailTok_v1', JSON.stringify({ t: gmailTok, e: gmailExp })); localStorage.setItem('gmailGranted', '1'); } catch(e) {} }
+  const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';   // read + star / mark read / archive / trash (cannot send, cannot permanently delete)
+  function gmailSave() { try { localStorage.setItem('gmailTok_v1', JSON.stringify({ t: gmailTok, e: gmailExp, v: 2 })); localStorage.setItem('gmailGranted', '2'); } catch(e) {} }
   function gmailGetToken(interactive) {
     if (gmailTok && Date.now() < gmailExp - 60000) return Promise.resolve(gmailTok);
     return new Promise((resolve, reject) => {
       if (!window.google?.accounts?.oauth2 || !gcalClientId) { reject(Object.assign(new Error('Google sign-in is not ready yet.'), { needAuth: true })); return; }
-      let granted = false; try { granted = localStorage.getItem('gmailGranted') === '1'; } catch(e) {}
-      if (!interactive && !granted) { reject(Object.assign(new Error('Gmail is not connected.'), { needAuth: true })); return; }
+      let granted = ''; try { granted = localStorage.getItem('gmailGranted') || ''; } catch(e) {}
+      if (!interactive && granted !== '2') { reject(Object.assign(new Error(granted === '1' ? 'Gmail permissions were upgraded (star, read, archive, trash). Click Connect Gmail once to approve.' : 'Gmail is not connected.'), { needAuth: true })); return; }
       let hint = ''; try { hint = localStorage.getItem('gcalHintEmail') || ''; } catch(e) {}
       const timer = setTimeout(() => reject(Object.assign(new Error('Gmail session expired.'), { needAuth: true })), interactive ? 120000 : 8000);
       const c = window.google.accounts.oauth2.initTokenClient({
@@ -3702,14 +3703,16 @@
       c.requestAccessToken({ prompt: interactive ? '' : 'none' });
     });
   }
-  async function gmailApi(path, retried) {
+  async function gmailApi(path, retried, body) {
     const tok = await gmailGetToken(false);
-    const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + path, { headers: { Authorization: 'Bearer ' + tok } });
-    if (r.status === 401 && !retried) { gmailTok = null; gmailExp = 0; return gmailApi(path, true); }
+    const hd = { Authorization: 'Bearer ' + tok }; if (body) hd['Content-Type'] = 'application/json';
+    const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + path, { method: body ? 'POST' : 'GET', headers: hd, body: body ? JSON.stringify(body) : undefined });
+    if (r.status === 401 && !retried) { gmailTok = null; gmailExp = 0; return gmailApi(path, true, body); }
     let d = null; try { d = await r.json(); } catch(e) {}
     if (!r.ok) {
       const msg = (d && d.error && d.error.message) || ('HTTP ' + r.status);
       if (r.status === 401) throw Object.assign(new Error('Gmail session expired.'), { needAuth: true });
+      if (r.status === 403 && /insufficient|scope/i.test(msg) && !/not been used|disabled/i.test(msg)) throw Object.assign(new Error('Gmail needs the newer permission. Click Connect Gmail and approve it.'), { needAuth: true });
       if (r.status === 403) throw Object.assign(new Error(msg + ' — if this says the Gmail API is not enabled, enable "Gmail API" in your Google Cloud project, and add the gmail.readonly scope on the consent screen.'), { gmailSetup: true });
       throw new Error(msg);
     }
@@ -3760,7 +3763,7 @@
       const l = await gmailApi('messages?maxResults=40&q=' + encodeURIComponent(q));
       const ids = (l.messages || []).map(m => m.id);
       const full = await Promise.all(ids.map(id => gmailApi('messages/' + id + '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date')));
-      gmailMsgs = full.map(m => ({ id: m.id, subject: hdr(m, 'subject') || '(no subject)', from: fromName(hdr(m, 'from')), ts: m.internalDate, unread: (m.labelIds || []).includes('UNREAD'), snippet: m.snippet || '' }));
+      gmailMsgs = full.map(m => ({ id: m.id, subject: hdr(m, 'subject') || '(no subject)', from: fromName(hdr(m, 'from')), ts: m.internalDate, unread: (m.labelIds || []).includes('UNREAD'), starred: (m.labelIds || []).includes('STARRED'), snippet: m.snippet || '' }));
       gmailState = 'ok'; gmailErr = '';
     } catch (e) {
       gmailState = e.needAuth ? 'auth' : 'error'; gmailErr = e.message || String(e);
@@ -3775,10 +3778,10 @@
   function renderInbox() {
     const box = byId('inboxPane'); if (!box) return;
     if (gmailState === 'idle' || gmailState === 'auth') {
-      box.innerHTML = `<div class="gm-note">Read-only view of your Gmail. Drag an email onto a day to make a task (or onto a time slot to make an event).</div>
-        <button class="gm-connect" id="gmConnect">✉ Connect Gmail (read-only)</button>
+      box.innerHTML = `<div class="gm-note">Your Gmail inbox. Star, mark read, archive or trash. Drag an email onto a day to make a task (or onto a time slot to make an event).</div>
+        <button class="gm-connect" id="gmConnect">✉ Connect Gmail</button>
         ${gmailErr ? `<div class="gm-note err">${esc(gmailErr)}</div>` : ''}
-        <div class="gm-hint">Google will ask once to allow “View your email messages”. This page can never send, delete or change email.</div>`;
+        <div class="gm-hint">Google will ask once. Its wording says “Read, compose and send emails” because that is how Google names this permission. This page only reads, stars, marks read, archives and moves to Trash — it never sends or permanently deletes.</div>`;
       return;
     }
     const f = k => `<button type="button" data-gf="${k}" class="${gmailFilter === k && !gmailQuery ? 'on' : ''}">${{ unread: 'Unread', starred: 'Starred', snoozed: '⏰ Reminded', inbox: 'Inbox' }[k]}</button>`;
@@ -3788,9 +3791,9 @@
     else if (!gmailMsgs.length) list = `<div class="gm-note">${gmailFilter === 'snoozed' && !gmailQuery ? 'No snoozed (reminded) emails right now.' : 'No emails here 🎉'}</div>`;
     else {
       const row = (m, i) => `<div class="gm-msg${m.unread ? ' unread' : ''}" draggable="true" data-gm="${i}" title="Click to open this email in Gmail (pop-up window) · drag onto a day to schedule it">
-        <div class="gm-from"><span>${esc(m.from)}</span><span>${esc(shortDate(m.ts))}</span></div>
+        <div class="gm-from"><span>${m.starred ? '⭐ ' : ''}${esc(m.from)}</span><span>${esc(shortDate(m.ts))}</span></div>
         <div class="gm-sub">${esc(m.subject)}</div><div class="gm-snip">${esc(m.snippet)}</div>
-        ${gmailOpen === m.id ? gmBodyHtml(m.id) : ''}<div class="gm-act"><button type="button" data-gread="${i}">${gmailOpen === m.id ? '▲ Hide' : '👁 Read'}</button><button type="button" data-gtask="${i}">☑ Task</button><button type="button" data-gev="${i}">📅 Event</button></div></div>`;
+        ${gmailOpen === m.id ? gmBodyHtml(m.id) : ''}<div class="gm-act gm-icons"><button type="button" data-gact="star:${i}" title="${m.starred ? 'Remove star' : 'Star'}">${m.starred ? '⭐' : '☆'}</button><button type="button" data-gact="read:${i}" title="${m.unread ? 'Mark as read' : 'Mark as unread'}">${m.unread ? '✓ Read' : '○ Unread'}</button><button type="button" data-gact="archive:${i}" title="Archive (remove from Inbox)">📥 Archive</button><button type="button" data-gact="trash:${i}" title="Move to Trash">🗑</button></div><div class="gm-act"><button type="button" data-gread="${i}">${gmailOpen === m.id ? '▲ Hide' : '👁 Read'}</button><button type="button" data-gtask="${i}">☑ Task</button><button type="button" data-gev="${i}">📅 Event</button></div></div>`;
       // group by when the email arrived: Today / Yesterday / This week / Last week / Earlier (weeks start on Monday)
       const t0 = new Date(); t0.setHours(0, 0, 0, 0);
       const dayMs = 864e5, today = t0.getTime(), yest = today - dayMs;
@@ -3810,6 +3813,23 @@
     if (b.err) return `<div class="gm-body err">${esc(b.err)}</div>`;
     return `<div class="gm-body"><div class="gm-meta">To: ${esc(b.to)}${b.cc ? '<br>Cc: ' + esc(b.cc) : ''}<br>${esc(b.date)}</div>${esc(b.text)}${b.files.length ? '<div class="gm-meta" style="margin-top:6px">📎 ' + b.files.map(esc).join(', ') + '</div>' : ''}</div>`;
   }
+  // star / read / archive / trash — shown instantly, then sent to Gmail (put back if Gmail says no)
+  async function gmailAct(i, what) {
+    const m = gmailMsgs[i]; if (!m) return;
+    if (what === 'trash' && !confirm('Move this email to Gmail Trash?\n\n“' + m.subject + '”\n\nIt stays in Trash for 30 days, so you can restore it in Gmail.')) return;
+    const snap = { starred: m.starred, unread: m.unread }, list = gmailMsgs.slice();
+    let path = 'messages/' + m.id + '/modify', body;
+    if (what === 'star') { body = m.starred ? { removeLabelIds: ['STARRED'] } : { addLabelIds: ['STARRED'] }; m.starred = !m.starred; }
+    else if (what === 'read') { body = m.unread ? { removeLabelIds: ['UNREAD'] } : { addLabelIds: ['UNREAD'] }; m.unread = !m.unread; }
+    else if (what === 'archive') { body = { removeLabelIds: ['INBOX'] }; gmailMsgs.splice(i, 1); }
+    else if (what === 'trash') { path = 'messages/' + m.id + '/trash'; body = {}; gmailMsgs.splice(i, 1); }
+    renderInbox();
+    try { await gmailApi(path, false, body); showToast({ star: m.starred ? '⭐ Starred' : 'Star removed', read: m.unread ? 'Marked unread' : '✓ Marked as read', archive: '📥 Archived', trash: '🗑 Moved to Trash' }[what]); }
+    catch (e) {
+      gmailMsgs = list; m.starred = snap.starred; m.unread = snap.unread; renderInbox();
+      if (e.needAuth) { gmailState = 'auth'; gmailErr = e.message; renderInbox(); } else showToast('Gmail said no: ' + e.message);
+    }
+  }
   function gmailPrefill(m) {
     return { title: m.subject, notes: `✉ ${m.subject} — from ${m.from}\n${gmailLink(m.id)}` };
   }
@@ -3820,7 +3840,7 @@
     const nav = byId('sideNav'); if (!nav) return;
     nav.classList.toggle('mail-mode', t === 'mail');
     nav.querySelectorAll('#sideTabs button').forEach(b => b.classList.toggle('on', b.dataset.stab === t));
-    if (t === 'mail') { renderInbox(); if (gmailState === 'idle') { let g = false; try { g = localStorage.getItem('gmailGranted') === '1'; } catch(e) {} if (g) gmailLoad(); } }
+    if (t === 'mail') { renderInbox(); if (gmailState === 'idle') { let g = false; try { g = !!localStorage.getItem('gmailGranted'); } catch(e) {} if (g) gmailLoad(); } }
   }
   byId('sideTabs').addEventListener('click', e => { const b = e.target.closest('[data-stab]'); if (b) setSideTab(b.dataset.stab); });
   byId('gmailBtn').addEventListener('click', () => { if (!sideOpen) setSideOpen(true); setSideTab('mail'); });
@@ -3828,6 +3848,7 @@
     if (e.target.closest('#gmConnect')) { gmailConnect(); return; }
     const gf = e.target.closest('[data-gf]');
     if (gf) { if (gf.dataset.gf === 'refresh') { gmailLoad(); return; } gmailFilter = gf.dataset.gf; gmailQuery = ''; gmailLoad(); return; }
+    const ga = e.target.closest('[data-gact]'); if (ga) { const [w, n] = ga.dataset.gact.split(':'); gmailAct(+n, w); return; }
     const rb = e.target.closest('[data-gread]'); if (rb) { gmailRead(gmailMsgs[+rb.dataset.gread].id); return; }
     if (e.target.closest('.gm-body')) return;
     const tb = e.target.closest('[data-gtask]'); if (tb) { gmailMakeTask(gmailMsgs[+tb.dataset.gtask]); return; }
