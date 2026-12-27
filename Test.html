@@ -3722,7 +3722,7 @@
   async function gmailLoad() {
     gmailState = 'loading'; renderInbox();
     try {
-      const q = gmailQuery.trim() || ({ unread: 'in:inbox is:unread', starred: 'is:starred', inbox: 'in:inbox' }[gmailFilter] || 'in:inbox');
+      const q = gmailQuery.trim() || ({ unread: 'in:inbox is:unread', starred: 'is:starred', snoozed: 'in:snoozed', inbox: 'in:inbox' }[gmailFilter] || 'in:inbox');
       const l = await gmailApi('messages?maxResults=40&q=' + encodeURIComponent(q));
       const ids = (l.messages || []).map(m => m.id);
       const full = await Promise.all(ids.map(id => gmailApi('messages/' + id + '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date')));
@@ -3747,13 +3747,13 @@
         <div class="gm-hint">Google will ask once to allow “View your email messages”. This page can never send, delete or change email.</div>`;
       return;
     }
-    const f = k => `<button type="button" data-gf="${k}" class="${gmailFilter === k && !gmailQuery ? 'on' : ''}">${{ unread: 'Unread', starred: 'Starred', inbox: 'Inbox' }[k]}</button>`;
+    const f = k => `<button type="button" data-gf="${k}" class="${gmailFilter === k && !gmailQuery ? 'on' : ''}">${{ unread: 'Unread', starred: 'Starred', snoozed: '⏰ Reminded', inbox: 'Inbox' }[k]}</button>`;
     let list = '';
     if (gmailState === 'loading') list = '<div class="gm-note">Loading…</div>';
     else if (gmailState === 'error') list = `<div class="gm-note err">${esc(gmailErr)}</div>`;
-    else if (!gmailMsgs.length) list = '<div class="gm-note">No emails here 🎉</div>';
+    else if (!gmailMsgs.length) list = `<div class="gm-note">${gmailFilter === 'snoozed' && !gmailQuery ? 'No snoozed (reminded) emails right now.' : 'No emails here 🎉'}</div>`;
     else {
-      const row = (m, i) => `<div class="gm-msg${m.unread ? ' unread' : ''}" draggable="true" data-gm="${i}" title="Click to open this email in Gmail (new tab) · drag onto a day to schedule it">
+      const row = (m, i) => `<div class="gm-msg${m.unread ? ' unread' : ''}" draggable="true" data-gm="${i}" title="Click to open this email in Gmail (pop-up window) · drag onto a day to schedule it">
         <div class="gm-from"><span>${esc(m.from)}</span><span>${esc(shortDate(m.ts))}</span></div>
         <div class="gm-sub">${esc(m.subject)}</div><div class="gm-snip">${esc(m.snippet)}</div>
         <div class="gm-act"><button type="button" data-gtask="${i}">☑ Task</button><button type="button" data-gev="${i}">📅 Event</button></div></div>`;
@@ -3767,7 +3767,7 @@
       list = order.filter(g => groups[g]).map(g => `<div class="gm-grp">${g} <span>${groups[g].length}</span></div>` + groups[g].map(x => row(x.m, x.i)).join('')).join('');
     }
     const keep = byId('gmQ') ? byId('gmQ').value : gmailQuery;
-    box.innerHTML = `<button type="button" class="gm-connect" id="gmOpenGmail" style="width:100%;margin:0 0 8px">↗ Open Gmail (full mailbox)</button><div class="gm-filters">${f('unread')}${f('starred')}${f('inbox')}<button type="button" data-gf="refresh" title="Reload">🔄</button></div>
+    box.innerHTML = `<button type="button" class="gm-connect" id="gmOpenGmail" style="width:100%;margin:0 0 8px">↗ Open Gmail (full mailbox)</button><div class="gm-filters">${f('unread')}${f('starred')}${f('snoozed')}${f('inbox')}<button type="button" data-gf="refresh" title="Reload">🔄</button></div>
       <input class="gm-search" id="gmQ" placeholder="Search mail (Gmail syntax, Enter)" value="${escAttr(keep)}">${list}`;
   }
   function gmailPrefill(m) {
@@ -3790,8 +3790,8 @@
     if (gf) { if (gf.dataset.gf === 'refresh') { gmailLoad(); return; } gmailFilter = gf.dataset.gf; gmailQuery = ''; gmailLoad(); return; }
     const tb = e.target.closest('[data-gtask]'); if (tb) { gmailMakeTask(gmailMsgs[+tb.dataset.gtask]); return; }
     const eb = e.target.closest('[data-gev]'); if (eb) { gmailMakeEvent(gmailMsgs[+eb.dataset.gev]); return; }
-    if (e.target.closest('#gmOpenGmail')) { window.open(mailUrl('https://mail.google.com/mail/u/0/#inbox'), '_blank'); return; }
-    const row = e.target.closest('[data-gm]'); if (row) window.open(mailUrl(gmailLink(gmailMsgs[+row.dataset.gm].id)), '_blank');   // full Gmail in a new tab
+    if (e.target.closest('#gmOpenGmail')) { openMailPopup('https://mail.google.com/mail/u/0/#inbox'); return; }
+    const row = e.target.closest('[data-gm]'); if (row) openMailPopup(gmailLink(gmailMsgs[+row.dataset.gm].id));   // full Gmail in a pop-up window
   });
   byId('inboxPane').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'gmQ') { gmailQuery = e.target.value; gmailLoad(); } });
   byId('inboxPane').addEventListener('dragstart', e => {
