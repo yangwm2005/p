@@ -1299,7 +1299,7 @@
     clearTimeout(gcalRefreshTimer);
     gcalSetSignedInFlag(false);
     gcalForgetToken();
-    try { ['gcalHintEmail', 'gcalLastCal', 'gcalLastTaskList', 'gcalTagCols', 'gmailTok_v1', 'gmailGranted'].forEach(k => localStorage.removeItem(k)); gmailTok = null; gmailExp = 0; gmailMsgs = []; gmailBodies = {}; gmailOpen = null; gmailState = 'idle'; if (typeof setSideTab === 'function') setSideTab('cal'); } catch(e) {}   // forget which account / calendars were used
+    try { ['gcalHintEmail', 'gcalLastCal', 'gcalLastTaskList', 'gcalTagCols', 'gmailTok_v1', 'gmailGranted', 'gmailSnzLabel'].forEach(k => localStorage.removeItem(k)); gmailTok = null; gmailExp = 0; gmailMsgs = []; gmailBodies = {}; gmailOpen = null; gmailState = 'idle'; if (typeof setSideTab === 'function') setSideTab('cal'); } catch(e) {}   // forget which account / calendars were used
     if (gcalAccessToken && window.google?.accounts?.oauth2) {
       window.google.accounts.oauth2.revoke(gcalAccessToken);
     }
@@ -3772,6 +3772,7 @@
   const msgIdOf = t => { const l = mailLinks(t)[0]; const m = l && l.link.match(/#[a-z]+\/([0-9a-zA-Z]+)\s*$/); return m ? m[1] : ''; };
   const snoozedTasks = () => googleTasks.filter(t => !t.completed && taskTags(t).includes('snoozed') && msgIdOf(t));
   // when the day comes, a snoozed email goes back to the Inbox as unread (this runs whenever the Inbox is opened)
+  const wakeBody = () => { let l = ''; try { l = localStorage.getItem('gmailSnzLabel') || ''; } catch(e) {} return Object.assign({ addLabelIds: ['INBOX', 'UNREAD'] }, l ? { removeLabelIds: [l] } : {}); };
   async function gmailWakeDue() {
     const today = fdk(new Date());
     const due = snoozedTasks().filter(t => t.due && fdk(t.due) <= today && !String(t.id).startsWith('tmp'));
@@ -3780,7 +3781,7 @@
     opStart();
     for (const t of due) {
       try {
-        await gmailApi('messages/' + msgIdOf(t) + '/modify', false, { addLabelIds: ['INBOX', 'UNREAD'] });
+        await gmailApi('messages/' + msgIdOf(t) + '/modify', false, wakeBody());
         await gcalApi('PATCH', taskApiUrl(t), { status: 'completed' }); t.completed = true; n++;
       } catch (e) { if (e.needAuth) { opEnd(); throw e; } }
     }
@@ -3820,7 +3821,7 @@
     const list = gmailMsgs.slice(); gmailMsgs.splice(i, 1); renderInbox();
     opStart();
     try {
-      await gmailApi('messages/' + m.id + '/modify', false, { addLabelIds: ['INBOX', 'UNREAD'] });
+      await gmailApi('messages/' + m.id + '/modify', false, wakeBody());
       await gcalApi('PATCH', taskApiUrl(t), { status: 'completed' }); t.completed = true;
       showToast('↩ Back in your Inbox');
     } catch (e) { gmailMsgs = list; renderInbox(); showToast('Could not wake it: ' + e.message); }
@@ -3879,17 +3880,25 @@
     return `<div class="gm-body"><div class="gm-meta">To: ${esc(b.to)}${b.cc ? '<br>Cc: ' + esc(b.cc) : ''}<br>${esc(b.date)}</div>${esc(b.text)}${b.files.length ? '<div class="gm-meta" style="margin-top:6px">📎 ' + b.files.map(esc).join(', ') + '</div>' : ''}</div>`;
   }
   // star / read / archive / trash — shown instantly, then sent to Gmail (put back if Gmail says no)
-  async function gmailAct(i, what, quiet) {
+  async function gmailAct(i, what, quiet, labelAdd) {
     const m = gmailMsgs[i]; if (!m) return;
     if (what === 'trash' && !confirm('Move this email to Gmail Trash?\n\n“' + m.subject + '”\n\nIt stays in Trash for 30 days, so you can restore it in Gmail.')) return;
     const snap = { starred: m.starred, unread: m.unread }, list = gmailMsgs.slice();
     let path = 'messages/' + m.id + '/modify', body;
     if (what === 'star') { body = m.starred ? { removeLabelIds: ['STARRED'] } : { addLabelIds: ['STARRED'] }; m.starred = !m.starred; }
     else if (what === 'read') { body = m.unread ? { removeLabelIds: ['UNREAD'] } : { addLabelIds: ['UNREAD'] }; m.unread = !m.unread; }
-    else if (what === 'archive') { body = { removeLabelIds: ['INBOX'] }; gmailMsgs.splice(i, 1); }
+    else if (what === 'archive') { body = { removeLabelIds: ['INBOX'] }; if (labelAdd) body.addLabelIds = [labelAdd]; gmailMsgs.splice(i, 1); }
     else if (what === 'trash') { path = 'messages/' + m.id + '/trash'; body = {}; gmailMsgs.splice(i, 1); }
     renderInbox();
-    try { await gmailApi(path, false, body); if (!quiet) showToast({ star: m.starred ? '⭐ Starred' : 'Star removed', read: m.unread ? 'Marked unread' : '✓ Marked as read', archive: '📥 Archived', trash: '🗑 Moved to Trash' }[what]); }
+    try {
+      const res = await gmailApi(path, false, body), has = l => (res && res.labelIds || []).includes(l);
+      // read Gmail's answer back: only say "done" when Gmail itself confirms it
+      if (what === 'star' && (has('STARRED') !== m.starred)) throw new Error('Gmail did not ' + (m.starred ? 'apply' : 'remove') + ' the star');
+      if (what === 'read' && (has('UNREAD') !== m.unread)) throw new Error('Gmail did not change the read state');
+      if (what === 'trash' && !has('TRASH')) throw new Error('Gmail did not move it to Trash');
+      if (what === 'archive' && has('INBOX')) throw new Error('Gmail still has it in the Inbox');
+      if (!quiet) showToast({ star: m.starred ? '⭐ Starred (confirmed by Gmail)' : 'Star removed', read: m.unread ? 'Marked unread' : '✓ Marked as read', archive: '📥 Archived', trash: '🗑 Moved to Trash' }[what]);
+    }
     catch (e) {
       gmailMsgs = list; m.starred = snap.starred; m.unread = snap.unread; renderInbox();
       if (quiet) throw e;
@@ -3897,6 +3906,17 @@
     }
   }
   // ── Snooze: Gmail has no snooze in its API, so this archives the email and makes a task due on the day you pick ──
+  // Gmail itself has no snooze API, so snoozed emails get a visible Gmail label “⏰ Snoozed” (you can open it in the official Gmail sidebar)
+  const SNZ_LABEL = '⏰ Snoozed';
+  async function gmailSnoozeLabel() {
+    let id = ''; try { id = localStorage.getItem('gmailSnzLabel') || ''; } catch(e) {}
+    if (id) return id;
+    const l = await gmailApi('labels');
+    const f = (l.labels || []).find(x => x.name === SNZ_LABEL);
+    id = f ? f.id : (await gmailApi('labels', false, { name: SNZ_LABEL, labelListVisibility: 'labelShow', messageListVisibility: 'show' })).id;
+    try { localStorage.setItem('gmailSnzLabel', id); } catch(e) {}
+    return id;
+  }
   async function gmailSnooze(i, dateKey) {
     const m = gmailMsgs[i]; if (!m) return;
     const lastList = lsGet('gcalLastTaskList');
@@ -3908,9 +3928,10 @@
     opStart();
     try {
       await gcalApi('POST', `https://www.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`, body);
-      await gmailAct(i, 'archive', true);
+      let lab = ''; try { lab = await gmailSnoozeLabel(); } catch (e) {}
+      await gmailAct(i, 'archive', true, lab);
       if (gmBigId === m.id) gmBigAfter(m.id, i);
-      showToast('⏰ Snoozed until ' + pdk(dateKey).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) + ' — it will show up as a task');
+      showToast('⏰ Snoozed until ' + pdk(dateKey).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) + (lab ? ' — find it in Gmail under the “⏰ Snoozed” label' : ' — it will show up as a task'));
     } catch (e) { showToast('Could not snooze: ' + e.message); }
     finally { opEnd(); }
   }
