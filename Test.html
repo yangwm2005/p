@@ -796,6 +796,8 @@
     .gm-filters button { border: 1px solid #d1d5db; background: #fff; font: inherit; font-size: 11.5px; padding: 2px 9px; border-radius: 12px; cursor: pointer; color: #374151; }
     .gm-filters button.on { background: #4f46e5; border-color: #4f46e5; color: #fff; }
     .gm-search { width: 100%; box-sizing: border-box; border: 1px solid #d1d5db; border-radius: 8px; padding: 5px 9px; font: inherit; font-size: 12.5px; margin-bottom: 8px; background: #fff; }
+    .gm-grp { font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: #6b7280; margin: 10px 2px 5px; }
+    .gm-grp span { font-weight: 600; color: #9ca3af; }
     .gm-msg { position: relative; background: #fff; border: 1px solid #e5e7eb; border-radius: 9px; padding: 7px 9px; margin-bottom: 6px; cursor: grab; }
     .gm-msg:hover { border-color: #a5b4fc; box-shadow: 0 2px 8px rgba(79,70,229,.12); }
     .gm-msg.unread .gm-sub { font-weight: 700; }
@@ -3721,7 +3723,7 @@
     gmailState = 'loading'; renderInbox();
     try {
       const q = gmailQuery.trim() || ({ unread: 'in:inbox is:unread', starred: 'is:starred', inbox: 'in:inbox' }[gmailFilter] || 'in:inbox');
-      const l = await gmailApi('messages?maxResults=25&q=' + encodeURIComponent(q));
+      const l = await gmailApi('messages?maxResults=40&q=' + encodeURIComponent(q));
       const ids = (l.messages || []).map(m => m.id);
       const full = await Promise.all(ids.map(id => gmailApi('messages/' + id + '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date')));
       gmailMsgs = full.map(m => ({ id: m.id, subject: hdr(m, 'subject') || '(no subject)', from: fromName(hdr(m, 'from')), ts: m.internalDate, unread: (m.labelIds || []).includes('UNREAD'), snippet: m.snippet || '' }));
@@ -3750,10 +3752,20 @@
     if (gmailState === 'loading') list = '<div class="gm-note">Loading…</div>';
     else if (gmailState === 'error') list = `<div class="gm-note err">${esc(gmailErr)}</div>`;
     else if (!gmailMsgs.length) list = '<div class="gm-note">No emails here 🎉</div>';
-    else list = gmailMsgs.map((m, i) => `<div class="gm-msg${m.unread ? ' unread' : ''}" draggable="true" data-gm="${i}" title="Click to open this email in Gmail (new tab) · drag onto a day to schedule it">
+    else {
+      const row = (m, i) => `<div class="gm-msg${m.unread ? ' unread' : ''}" draggable="true" data-gm="${i}" title="Click to open this email in Gmail (new tab) · drag onto a day to schedule it">
         <div class="gm-from"><span>${esc(m.from)}</span><span>${esc(shortDate(m.ts))}</span></div>
         <div class="gm-sub">${esc(m.subject)}</div><div class="gm-snip">${esc(m.snippet)}</div>
-        <div class="gm-act"><button type="button" data-gtask="${i}">☑ Task</button><button type="button" data-gev="${i}">📅 Event</button></div></div>`).join('');
+        <div class="gm-act"><button type="button" data-gtask="${i}">☑ Task</button><button type="button" data-gev="${i}">📅 Event</button></div></div>`;
+      // group by when the email arrived: Today / Yesterday / This week / Last week / Earlier (weeks start on Monday)
+      const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+      const dayMs = 864e5, today = t0.getTime(), yest = today - dayMs;
+      const mon = today - ((t0.getDay() + 6) % 7) * dayMs, lastMon = mon - 7 * dayMs;
+      const bucket = ts => ts >= today ? 'Today' : ts >= yest ? 'Yesterday' : ts >= mon ? 'Earlier this week' : ts >= lastMon ? 'Last week' : 'Older';
+      const order = ['Today', 'Yesterday', 'Earlier this week', 'Last week', 'Older'], groups = {};
+      gmailMsgs.map((m, i) => ({ m, i })).sort((a, b) => b.m.ts - a.m.ts).forEach(x => (groups[bucket(+x.m.ts)] = groups[bucket(+x.m.ts)] || []).push(x));
+      list = order.filter(g => groups[g]).map(g => `<div class="gm-grp">${g} <span>${groups[g].length}</span></div>` + groups[g].map(x => row(x.m, x.i)).join('')).join('');
+    }
     const keep = byId('gmQ') ? byId('gmQ').value : gmailQuery;
     box.innerHTML = `<button type="button" class="gm-connect" id="gmOpenGmail" style="width:100%;margin:0 0 8px">↗ Open Gmail (full mailbox)</button><div class="gm-filters">${f('unread')}${f('starred')}${f('inbox')}<button type="button" data-gf="refresh" title="Reload">🔄</button></div>
       <input class="gm-search" id="gmQ" placeholder="Search mail (Gmail syntax, Enter)" value="${escAttr(keep)}">${list}`;
