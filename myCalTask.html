@@ -200,8 +200,8 @@
     .time-body > .time-gutter { background: #fff; }
     .allday-row { overflow: hidden; }
     .allday-row > .time-gutter { background: #fcfcfd; }
-    .sliding .day-col-header, .sliding .allday-cell, .sliding .day-column { will-change: transform; }
-    .slide-settle .day-col-header, .slide-settle .allday-cell, .slide-settle .day-column { transition: transform .17s ease-out; }
+    .sliding .day-col-header, .sliding .allday-cell, .sliding .allday-bars, .sliding .day-column { will-change: transform; }
+    .slide-settle .day-col-header, .slide-settle .allday-cell, .slide-settle .allday-bars, .slide-settle .day-column { transition: transform .17s ease-out; }
     .time-gutter {
       width: 60px;
       flex-shrink: 0;
@@ -461,7 +461,19 @@
     .month-day { cursor: pointer; }
     .month-event.month-more { background: #f3f4f6; color: #6b7280; }
     .day-column { cursor: cell; }
-    .allday-row { display: flex; border-bottom: 1px solid #e5e7eb; background: #fcfcfd; min-height: 28px; }
+    .allday-row { display: flex; position: relative; border-bottom: 1px solid #e5e7eb; background: #fcfcfd; min-height: 28px; max-height: 118px; }   /* default: 5 rows, then scroll */
+    .allday-row.custom { max-height: none; }
+    .allday-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
+    .allday-stack { position: relative; min-height: 24px; }
+    .allday-cells { position: absolute; inset: 0; display: flex; }
+    .allday-bars { position: relative; display: grid; row-gap: 2px; padding: 2px 0; pointer-events: none; }
+    .allday-bar { pointer-events: auto; margin: 0 2px; min-width: 0; line-height: 16px; height: 20px; padding-top: 2px; padding-bottom: 2px; box-sizing: border-box; }
+    .allday-bar.cont-l { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: 0; }
+    .allday-bar.cont-r { border-top-right-radius: 0; border-bottom-right-radius: 0; margin-right: 0; }
+    .allday-grip { position: absolute; left: 60px; right: 0; bottom: 0; height: 7px; cursor: ns-resize; z-index: 5; }
+    .allday-grip::after { content: ''; position: absolute; left: 50%; bottom: 1px; width: 34px; height: 3px; margin-left: -17px; border-radius: 2px; background: #d1d5db; transition: background .12s; }
+    .allday-grip:hover::after, body.adresize .allday-grip::after { background: #6366f1; }
+    body.adresize { cursor: ns-resize !important; user-select: none; }
     .allday-label { font-size: 0.65rem; color: #9ca3af; padding: 7px 6px 0; text-align: right; }
     .allday-cell { flex: 1; min-width: 0; border-left: 1px solid #e5e7eb; padding: 2px; display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
     .allday-chip { font-size: 0.72rem; color: #fff; padding: 2px 6px; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
@@ -1699,7 +1711,7 @@
     document.addEventListener('mousemove', e => {
       const t = byId('pasteTip');
       if (!clipboard.length || !(pasteArmed || e.metaKey || e.ctrlKey)) { t.classList.remove('show'); return; }
-      const under = document.elementFromPoint(e.clientX, e.clientY);
+      const under = pointEl(e.clientX, e.clientY);
       const col = under && under.closest('.day-column'), cell = under && under.closest('.allday-cell, .month-day');
       let where = '';
       if (col) {
@@ -1837,7 +1849,15 @@
   }
 
   // where on the calendar is this mouse event? (used for Command+click on top of an existing event too)
+  // element under a point; over an all-day bar it answers with the day cell beneath, so drops / pastes / drags still know their day
+  function pointEl(x, y) {
+    const list = document.elementsFromPoint(x, y);
+    const top = list[0];
+    if (top && top.closest && top.closest('.allday-bar')) { const c = list.find(el => el.classList && el.classList.contains('allday-cell')); if (c) return c; }
+    return top || null;
+  }
   function pasteTargetAt(e, el) {
+    if (el.closest && el.closest('.allday-bar') && e.clientX != null) { const c = pointEl(e.clientX, e.clientY); if (c) el = c; }
     const col = el.closest('.day-column');
     if (col) {
       const y = e.clientY - col.getBoundingClientRect().top;
@@ -1877,7 +1897,7 @@
       if (!clipboard.length || !isAuthorized || currentView === 'board') return;
       e.preventDefault();
       let t = null;
-      if (lastPtr) { const el = document.elementFromPoint(lastPtr.x, lastPtr.y); if (el && el.closest('#calendarContent')) t = pasteTargetAt({ clientY: lastPtr.y }, el); else { const col = [...document.querySelectorAll('.day-column, .allday-cell, .month-day')].find(c => { const r = c.getBoundingClientRect(); return lastPtr.x >= r.left && lastPtr.x <= r.right && (c.classList.contains('day-column') ? true : lastPtr.y >= r.top && lastPtr.y <= r.bottom); }); if (col) t = { date: col.dataset.date, minute: null }; } }
+      if (lastPtr) { const el = pointEl(lastPtr.x, lastPtr.y); if (el && el.closest('#calendarContent')) t = pasteTargetAt({ clientY: lastPtr.y }, el); else { const col = [...document.querySelectorAll('.day-column, .allday-cell, .month-day')].find(c => { const r = c.getBoundingClientRect(); return lastPtr.x >= r.left && lastPtr.x <= r.right && (c.classList.contains('day-column') ? true : lastPtr.y >= r.top && lastPtr.y <= r.bottom); }); if (col) t = { date: col.dataset.date, minute: null }; } }
       if (!t) { t = { date: fdk(currentDate), minute: null }; showToast('Pasting on the day shown — hover over another day first to choose it'); }
       pasteAt(t.date, t.minute);
     });
@@ -3107,7 +3127,7 @@
     const tb = el.closest('.time-body');
 
     const colAt = (x, y) => { const t = document.elementFromPoint(x, y); return t && t.closest('.day-column'); };
-    const cellAt = (x, y) => { const t = document.elementFromPoint(x, y); return t && t.closest('.month-day, .allday-cell'); };
+    const cellAt = (x, y) => { const t = pointEl(x, y); return t && t.closest('.month-day, .allday-cell'); };
 
     const paint = () => {
       if (timeMode) {
@@ -3307,6 +3327,7 @@
         if (!item) return;
         e.preventDefault();
         if (resizable && e.target.classList.contains('rz')) { startResize(el, item, e.target.classList.contains('rz-top') ? 'top' : 'bot', e); return; }                                                          // no text selection while dragging
+        if (el.classList.contains('allday-bar')) { const c = pointEl(e.clientX, e.clientY); if (c && c.dataset && c.dataset.date) el.dataset.date = c.dataset.date; }
         startMove(el, item, e);
       });
       el.addEventListener('click', e => {
@@ -3456,18 +3477,44 @@
     });
     html += '</div>';
 
-    // All-day row: all-day events and tasks
-    html += '<div class="allday-row"><div class="time-gutter allday-label">all-day</div>';
-    days.forEach(d => {
-      html += `<div class="allday-cell" data-date="${fdk(d)}">`;
-      getEventsForDate(d).filter(ev => ev.allDay).forEach(ev => {
-        const idx = regItem(ev);
-        const bg = ev.kind === 'task' ? '#d97706' : (ev.color || '#059669');
-        html += `<div class="allday-chip" style="background:${bg};" data-item="${idx}" title="${escAttr(ev.title)}">${ev.kind === 'task' ? '☑ ' : ''}${esc(ev.title)}</div>`;
-      });
-      html += '</div>';
+    // All-day row: multi-day events are single bars that span their days (stacked on top);
+    // single-day events and tasks sit underneath them in each day. 5 rows are shown, then it scrolls; drag the bottom edge to resize.
+    const nD = days.length, bars = new Map();
+    days.forEach((d, di) => getEventsForDate(d).filter(ev => ev.allDay).forEach(ev => {
+      const r = ev.raw, k = ev.kind + '|' + (r.calendarId || r.listId || '') + '|' + (r.id || ('?' + di + ev.title));
+      const f = bars.get(k);
+      if (f) f.e = di; else bars.set(k, { ev, s: di, e: di, idx: regItem(ev) });
+    }));
+    const multiBars = [], oneDay = [];
+    bars.forEach(x => {
+      const r = x.ev.raw, span = x.ev.kind === 'event' && r.start && r.end ? Math.round((pdk(r.end) - pdk(r.start)) / 864e5) : 1;
+      x.total = span; (span > 1 ? multiBars : oneDay).push(x);
     });
-    html += '</div>';
+    multiBars.sort((a, b) => a.s - b.s || (b.e - b.s) - (a.e - a.s));
+    const lanes = [];
+    multiBars.forEach(m => {
+      let l = 0;
+      for (;; l++) { lanes[l] = lanes[l] || new Array(nD).fill(false); if (!lanes[l].slice(m.s, m.e + 1).some(Boolean)) break; }
+      for (let i = m.s; i <= m.e; i++) lanes[l][i] = true;
+      m.lane = l;
+    });
+    const base = days.map((_, i) => { let b = 0; lanes.forEach((ln, l) => { if (ln[i]) b = l + 1; }); return b; });
+    const cnt = new Array(nD).fill(0);
+    oneDay.forEach(x => { x.lane = base[x.s] + cnt[x.s]++; });
+    const allBars = multiBars.concat(oneDay), rows = Math.max(1, ...allBars.map(x => x.lane + 1));
+    const firstKey = fdk(days[0]), lastKey = fdk(days[nD - 1]);
+    let custom = 0; try { custom = parseInt(localStorage.getItem('gcalAlldayH') || '0', 10) || 0; } catch(e) {}
+    html += `<div class="allday-row${custom ? ' custom' : ''}"${custom ? ` style="height:${custom}px"` : ''}><div class="time-gutter allday-label">all-day</div><div class="allday-scroll"><div class="allday-stack"><div class="allday-cells">`;
+    days.forEach(d => { html += `<div class="allday-cell" data-date="${fdk(d)}"></div>`; });
+    html += `</div><div class="allday-bars" style="grid-template-columns:repeat(${nD},minmax(0,1fr));grid-template-rows:repeat(${rows},20px)">`;
+    allBars.forEach(x => {
+      const ev = x.ev, r = ev.raw, bg = ev.kind === 'task' ? '#d97706' : (ev.color || '#059669');
+      const lastDay = ev.kind === 'event' && r.end ? addDaysKey(r.end, -1) : fdk(days[x.e]);
+      const contL = x.total > 1 && r.start < firstKey, contR = x.total > 1 && lastDay > lastKey;
+      const rng = x.total > 1 ? `  (${pdk(r.start).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${pdk(lastDay).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })})` : '';
+      html += `<div class="allday-chip allday-bar${contL ? ' cont-l' : ''}${contR ? ' cont-r' : ''}" style="background:${bg};grid-column:${x.s + 1} / ${x.e + 2};grid-row:${x.lane + 1}" data-item="${x.idx}" title="${escAttr(ev.title + rng)}">${contL ? '◀ ' : ''}${ev.kind === 'task' ? '☑ ' : ''}${esc(ev.title)}${contR ? ' ▶' : ''}</div>`;
+    });
+    html += `</div></div></div><div class="allday-grip" title="Drag to show fewer / more all-day rows · double-click to reset"></div></div>`;
 
     // Hourly grid
     html += '<div class="time-body"><div class="time-gutter">';
@@ -3536,6 +3583,23 @@
       });
     });
     attachRangeSelect(root, '.allday-cell');
+    const grip = root.querySelector('.allday-grip'), arow = root.querySelector('.allday-row');
+    if (grip && arow) {
+      grip.addEventListener('mousedown', e => {
+        e.preventDefault(); e.stopPropagation();
+        const y0 = e.clientY, h0 = arow.getBoundingClientRect().height;
+        document.body.classList.add('adresize');
+        const mv = ev => { const h = Math.max(28, Math.min(520, Math.round(h0 + ev.clientY - y0))); arow.classList.add('custom'); arow.style.height = h + 'px'; };
+        const up = () => {
+          document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); document.body.classList.remove('adresize');
+          try { localStorage.setItem('gcalAlldayH', String(parseInt(arow.style.height, 10) || '')); } catch(e) {}
+          justDragged = true; setTimeout(() => { justDragged = false; }, 80);
+        };
+        document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+      });
+      grip.addEventListener('click', e => e.stopPropagation());
+      grip.addEventListener('dblclick', e => { e.stopPropagation(); try { localStorage.removeItem('gcalAlldayH'); } catch(e2) {} render(); });
+    }
     const tb = root.querySelector('.time-body');
     if (tb) tb.scrollTop = keepTop !== null ? keepTop : 7 * 50;   // first time: start the view around 07:00
     const nowY = placeNowLine();
@@ -3612,7 +3676,7 @@
         cells.forEach(c => c.classList.toggle('range-sel', c.dataset.date >= a && c.dataset.date <= b));
       };
       const move = ev => {
-        const el = document.elementFromPoint(ev.clientX, ev.clientY);
+        const el = pointEl(ev.clientX, ev.clientY);
         const c = el && el.closest(selector);
         if (!c || !root.contains(c) || c.dataset.date === endKey) return;
         endKey = c.dataset.date;
@@ -4098,7 +4162,7 @@
   function gmClearHot() { if (gmHot) { gmHot.classList.remove('gm-dropzone'); gmHot = null; } }
   document.addEventListener('dragover', e => {
     if (!e.dataTransfer || ![...e.dataTransfer.types].includes('application/x-gmail')) return;
-    const el = e.target.closest && e.target.closest('.day-column, .allday-cell, .month-day');
+    const pe = pointEl(e.clientX, e.clientY), el = pe && pe.closest && pe.closest('.day-column, .allday-cell, .month-day');
     if (!el) { gmClearHot(); return; }
     e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
     if (gmHot !== el) { gmClearHot(); gmHot = el; el.classList.add('gm-dropzone'); }
@@ -4108,7 +4172,7 @@
     if (!e.dataTransfer || ![...e.dataTransfer.types].includes('application/x-gmail')) return;
     e.preventDefault(); gmClearHot();
     const m = gmailMsgs[+e.dataTransfer.getData('application/x-gmail')]; if (!m) return;
-    const t = pasteTargetAt(e, e.target); if (!t) return;
+    const t = pasteTargetAt(e, pointEl(e.clientX, e.clientY) || e.target); if (!t) return;
     if (t.minute == null) gmailMakeTask(m, t.date); else gmailMakeEvent(m, t.date, Math.floor(t.minute / 60));
   });
 
@@ -4801,7 +4865,7 @@
     // a new day is stepped in each time one full column has passed, and when you let go it settles on the nearest day.
     const MAX_DAYS = 7;
     let acc = 0, moved = 0, idleT = null, settleT = null, raf = 0;
-    const cols = () => root.querySelectorAll('.day-col-header, .allday-cell, .day-column');
+    const cols = () => root.querySelectorAll('.day-col-header, .allday-cell, .allday-bars, .day-column');
     const colW = () => { const c = root.querySelector('.day-column'); return c ? c.getBoundingClientRect().width : 150; };
     const pxPerDay = () => Math.min(colW(), 240);                         // wheel pixels that make one day
     function shiftNow(px) {                                                // visual offset of the columns
