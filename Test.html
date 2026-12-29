@@ -830,6 +830,16 @@
     .gm-q button:hover { background: #e0e7ff; }
     .gm-q button.d { background: #fee2e2; }
     @media (hover: none) { .gm-q { opacity: 1; position: static; box-shadow: none; background: none; padding: 5px 0 0; } }
+    .gm-ck { margin: 0 6px 0 0; width: 15px; height: 15px; vertical-align: -3px; accent-color: #4f46e5; cursor: pointer; }
+    .gm-ckw { display: inline-block; opacity: 0; }
+    .gm-msg:hover .gm-ckw, .gm-msg.picked .gm-ckw, .gmb-item:hover .gm-ckw, .gmb-item.picked .gm-ckw, .picking .gm-ckw { opacity: 1; }
+    .gm-msg.picked, .gmb-item.picked { background: #eef2ff; border-color: #818cf8; }
+    .gm-selbar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; background: #4f46e5; color: #fff; border-radius: 9px; padding: 5px 7px; margin: 0 0 7px; font-size: 12.5px; position: sticky; top: 0; z-index: 6; }
+    .gm-selbar button { border: 0; background: rgba(255,255,255,.18); color: #fff; border-radius: 6px; padding: 3px 7px; font: inherit; cursor: pointer; }
+    .gm-selbar button:hover { background: rgba(255,255,255,.32); }
+    .gm-selbar button.d { background: #dc2626; }
+    .gm-selbar .sp2 { flex: 1; }
+    @media (hover: none) { .gm-ckw { opacity: 1; } }
     .gm-grp { font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: #6b7280; margin: 10px 2px 5px; }
     .gm-grp span { font-weight: 600; color: #9ca3af; }
     .gm-msg { position: relative; background: #fff; border: 1px solid #e5e7eb; border-radius: 9px; padding: 7px 9px; margin-bottom: 6px; cursor: grab; }
@@ -1592,7 +1602,7 @@
   // left sidebar state (declared early: render() can run before the sidebar code below)
   let miniMonth = null, miniSyncKey = '';
   // Gmail inbox state (declared early; read-only, separate token so Calendar sign-in is never affected)
-  let gmailBodies = {}, gmailOpen = null, gmailTok = null, gmailExp = 0, gmailMsgs = [], gmailState = 'idle', gmailErr = '', gmailFilter = 'unread', gmailQuery = '', sideTab = 'cal';
+  let gmSel = new Set(), gmAnchor = null, gmailBodies = {}, gmailOpen = null, gmailTok = null, gmailExp = 0, gmailMsgs = [], gmailState = 'idle', gmailErr = '', gmailFilter = 'unread', gmailQuery = '', sideTab = 'cal';
   try { const _g = JSON.parse(localStorage.getItem('gmailTok_v1') || 'null'); if (_g && _g.v === 2 && _g.e > Date.now() + 60000) { gmailTok = _g.t; gmailExp = _g.e; } } catch(e) {}
   let sideOpen = false;
   try { sideOpen = localStorage.getItem('gcalSide') === '1'; } catch(e) {}
@@ -3876,6 +3886,7 @@
   const metaPath = id => 'messages/' + id + '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date';
   const toMsg = m => ({ id: m.id, subject: hdr(m, 'subject') || '(no subject)', from: fromName(hdr(m, 'from')), ts: m.internalDate, unread: (m.labelIds || []).includes('UNREAD'), starred: (m.labelIds || []).includes('STARRED'), snippet: m.snippet || '', labels: m.labelIds || [] });
   async function gmailLoad() {
+    gmSel.clear(); gmAnchor = null;
     gmailState = 'loading'; renderInbox();
     try {
       await gmailWakeDue();
@@ -3939,8 +3950,8 @@
     else if (gmailState === 'error') list = `<div class="gm-note err">${esc(gmailErr)}</div>`;
     else if (!gmailMsgs.length) list = `<div class="gm-note">${gmailFilter === 'snoozed' && !gmailQuery ? 'No snoozed emails. Use the ⏰ button on an email to snooze it.' : 'No emails here 🎉'}</div>`;
     else {
-      const row = (m, i) => `<div class="gm-msg${m.unread ? ' unread' : ''}" draggable="true" data-gm="${i}" title="Click to read it in a big window · drag onto a day to schedule it">
-        <div class="gm-from"><span>${m.starred ? '⭐ ' : ''}${esc(m.from)}</span><span>${esc(shortDate(m.ts))}</span></div>
+      const row = (m, i) => `<div class="gm-msg${m.unread ? ' unread' : ''}${gmSel.has(m.id) ? ' picked' : ''}" draggable="true" data-gm="${i}" title="Click to read it in a big window · drag onto a day to schedule it">
+        <div class="gm-from"><span><span class="gm-ckw"><input type="checkbox" class="gm-ck" data-gck="${esc(m.id)}"${gmSel.has(m.id) ? ' checked' : ''}></span>${m.starred ? '⭐ ' : ''}${esc(m.from)}</span><span>${esc(shortDate(m.ts))}</span></div>
         <div class="gm-sub">${esc(m.subject)}</div><div class="gm-snip">${esc(m.snippet)}</div>
         ${gmailOpen === m.id ? gmBodyHtml(m.id) : ''}<div class="gm-q"><button type="button" data-gact="star:${i}" title="${m.starred ? 'Remove star' : 'Star'}">${m.starred ? '⭐' : '☆'}</button><button type="button" data-gact="read:${i}" title="${m.unread ? 'Mark as read' : 'Mark as unread'}">${m.unread ? '✓' : '○'}</button>${m.snoozeTask ? `<button type="button" data-gwake="${i}" title="Wake now: bring it back to the Inbox">↩</button>` : `<button type="button" data-gact="archive:${i}" title="Archive">📥</button>`}<button type="button" data-gsnz="${i}" title="Snooze">⏰</button><button type="button" data-gtask="${i}" title="Make a task">☑</button><button type="button" data-gev="${i}" title="Make an event">📅</button><button type="button" data-gread="${i}" title="${gmailOpen === m.id ? 'Hide preview' : 'Quick preview'}">${gmailOpen === m.id ? '▲' : '👁'}</button><button type="button" data-gact="trash:${i}" class="d" title="Move to Trash">🗑</button></div></div></div>`;
       // group by when the email arrived: Today / Yesterday / This week / Last week / Earlier (weeks start on Monday)
@@ -3963,7 +3974,8 @@
     }
     const keep = byId('gmQ') ? byId('gmQ').value : gmailQuery;
     box.innerHTML = `<button type="button" class="gm-connect" id="gmOpenGmail" style="width:100%;margin:0 0 8px">↗ Open Gmail (full mailbox)</button><div class="gm-filters">${f('unread')}${f('starred')}${f('snoozed')}${f('inbox')}<button type="button" data-gf="refresh" title="Reload">🔄</button></div>
-      <input class="gm-search" id="gmQ" placeholder="Search mail (Gmail syntax, Enter)" value="${escAttr(keep)}">${list}`;
+      <input class="gm-search" id="gmQ" placeholder="Search mail (Gmail syntax, Enter)" value="${escAttr(keep)}">${gmSelBar()}${list}`;
+    box.classList.toggle('picking', gmSel.size > 0);
   }
   function gmBodyHtml(id) {
     const b = gmailBodies[id];
@@ -4046,7 +4058,7 @@
       '<div style="padding:6px 8px;display:flex;gap:6px;align-items:center"><input type="date" id="gmSnzDate" style="flex:1;font:inherit;font-size:12px;min-width:0"><button type="button" id="gmSnzGo" style="border:0;background:#4f46e5;color:#fff;border-radius:6px;padding:4px 9px;cursor:pointer;font:inherit;font-size:12px">Set</button></div>' +
       '<div style="font-size:10.5px;color:#9ca3af;padding:2px 8px 4px;line-height:1.35">The email is archived and a task appears on that day.</div>';
     document.body.appendChild(box);
-    const go = d => { box.remove(); document.removeEventListener('mousedown', away, true); const i = gmailMsgs.findIndex(x => x.id === id); if (i >= 0 && d) gmailSnooze(i, d); };
+    const go = d => { box.remove(); document.removeEventListener('mousedown', away, true); if (id === '*batch*') { if (d) gmBatch('snooze', d); return; } const i = gmailMsgs.findIndex(x => x.id === id); if (i >= 0 && d) gmailSnooze(i, d); };
     const away = e => { if (!box.contains(e.target)) { box.remove(); document.removeEventListener('mousedown', away, true); } };
     setTimeout(() => document.addEventListener('mousedown', away, true), 0);
     box.addEventListener('click', e => { const b = e.target.closest('[data-sd]'); if (b) go(b.dataset.sd); if (e.target.id === 'gmSnzGo') go(byId('gmSnzDate').value); });
@@ -4078,8 +4090,8 @@
     const m = gmailMsgs[i], b = gmailBodies[m.id];
     const btn = (k, label, extra) => `<button type="button" data-bact="${k}" style="border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;font:inherit;font-size:13px;font-weight:600;padding:5px 11px;border-radius:8px;cursor:pointer"${extra || ''}>${label}</button>`;
     const hasHtml = b && !b.err && b.html;
-    const listHtml = gmailMsgs.map(x => `<div class="gmb-item${x.id === m.id ? ' on' : ''}${x.unread ? ' unread' : ''}" data-bsel="${esc(x.id)}"><div class="gmb-q">${['star|' + (x.starred ? '⭐' : '☆') + '|' + (x.starred ? 'Remove star' : 'Star'), 'read|' + (x.unread ? '✓' : '○') + '|' + (x.unread ? 'Mark as read' : 'Mark as unread'), x.snoozeTask ? 'wake|↩|Wake now' : 'archive|📥|Archive', 'snooze|⏰|Snooze', 'task|☑|Make a task', 'event|📅|Make an event', 'trash|🗑|Move to Trash'].map(q => { const [k, ic, t] = q.split('|'); return `<button type="button" data-bq="${k}" data-bid="${esc(x.id)}" title="${t}"${k === 'trash' ? ' class="d"' : ''}>${ic}</button>`; }).join('')}</div><div class="gmb-f"><span>${x.starred ? '⭐ ' : ''}${esc(x.from)}</span><span>${esc(shortDate(x.ts))}</span></div><div class="gmb-s">${esc(x.subject)}</div><div class="gmb-n">${x.snoozeUntil ? '⏰ back ' + esc(x.snoozeUntil) : esc(x.snippet)}</div></div>`).join('');
-    card.innerHTML = `<div class="gmb-list">${listHtml}</div><div style="flex:1;min-width:0;display:flex;flex-direction:column"><div style="padding:14px 18px 10px;border-bottom:1px solid #e5e7eb">
+    const listHtml = gmSelBar() + gmailMsgs.map(x => `<div class="gmb-item${gmSel.has(x.id) ? ' picked' : ''}${x.id === m.id ? ' on' : ''}${x.unread ? ' unread' : ''}" data-bsel="${esc(x.id)}"><div class="gmb-q">${['star|' + (x.starred ? '⭐' : '☆') + '|' + (x.starred ? 'Remove star' : 'Star'), 'read|' + (x.unread ? '✓' : '○') + '|' + (x.unread ? 'Mark as read' : 'Mark as unread'), x.snoozeTask ? 'wake|↩|Wake now' : 'archive|📥|Archive', 'snooze|⏰|Snooze', 'task|☑|Make a task', 'event|📅|Make an event', 'trash|🗑|Move to Trash'].map(q => { const [k, ic, t] = q.split('|'); return `<button type="button" data-bq="${k}" data-bid="${esc(x.id)}" title="${t}"${k === 'trash' ? ' class="d"' : ''}>${ic}</button>`; }).join('')}</div><div class="gmb-f"><span><span class="gm-ckw"><input type="checkbox" class="gm-ck" data-gck="${esc(x.id)}"${gmSel.has(x.id) ? ' checked' : ''}></span>${x.starred ? '⭐ ' : ''}${esc(x.from)}</span><span>${esc(shortDate(x.ts))}</span></div><div class="gmb-s">${esc(x.subject)}</div><div class="gmb-n">${x.snoozeUntil ? '⏰ back ' + esc(x.snoozeUntil) : esc(x.snippet)}</div></div>`).join('');
+    card.innerHTML = `<div class="gmb-list${gmSel.size ? ' picking' : ''}">${listHtml}</div><div style="flex:1;min-width:0;display:flex;flex-direction:column"><div style="padding:14px 18px 10px;border-bottom:1px solid #e5e7eb">
         <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start"><div style="font-size:19px;font-weight:700;color:#111827;line-height:1.3;word-break:break-word">${m.starred ? '⭐ ' : ''}${esc(m.subject)}</div><button type="button" data-bact="close" title="Close (Esc)" style="border:0;background:none;font-size:22px;cursor:pointer;color:#6b7280">✕</button></div>
         <div style="font-size:12.5px;color:#4b5563;margin-top:4px">From <b>${esc(m.from)}</b>${b && !b.err ? ' · To ' + esc(b.to) + (b.cc ? ' · Cc ' + esc(b.cc) : '') + ' · ' + esc(b.date) : ''}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
@@ -4110,6 +4122,10 @@
     }, 60);
   }
   function gmBigClick(e) {
+    if (gmSelBarClick(e)) return;
+    const ck = e.target.closest('[data-gck]'); if (ck) { e.stopPropagation(); gmPick(ck.dataset.gck, e.shiftKey, '#gmBig'); return; }
+    const bitem = e.target.closest('[data-bsel]');
+    if (bitem && !e.target.closest('[data-bq]') && (e.metaKey || e.ctrlKey || e.shiftKey)) { gmPick(bitem.dataset.bsel, e.shiftKey, '#gmBig'); return; }
     const bq = e.target.closest('[data-bq]');
     if (bq) {
       e.stopPropagation();
@@ -4136,6 +4152,56 @@
     if (k === 'archive' || k === 'trash') { gmailAct(i, k).then(() => gmBigAfter(id, i)); gmBigAfter(id, i); return; }
     gmailAct(i, k).then(gmBigRender); gmBigRender();
   }
+  // ── select several emails, then act on all of them at once ──
+  function gmSelBar() {
+    if (!gmSel.size) return '';
+    const snz = gmailFilter === 'snoozed' && !gmailQuery;
+    return `<div class="gm-selbar"><b>${gmSel.size} selected</b><button type="button" data-sb="all" title="Select everything shown">All</button><button type="button" data-sb="star" title="Star / unstar">⭐</button><button type="button" data-sb="read" title="Mark read / unread">✓</button>${snz ? '<button type="button" data-sb="wake" title="Back to Inbox now">↩ Wake</button>' : '<button type="button" data-sb="archive" title="Archive">📥</button>'}<button type="button" data-sb="snooze" title="Snooze">⏰</button><button type="button" data-sb="trash" class="d" title="Move to Trash">🗑</button><span class="sp2"></span><button type="button" data-sb="clear" title="Clear selection">✕</button></div>`;
+  }
+  function gmRefresh() { renderInbox(); if (gmBigId) gmBigRender(); }
+  function gmPick(id, range, root) {
+    const order = [...document.querySelectorAll(root + ' [data-gck]')].map(x => x.dataset.gck);
+    if (range && gmAnchor && order.includes(gmAnchor) && order.includes(id)) {
+      const a = order.indexOf(gmAnchor), b = order.indexOf(id);
+      order.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => gmSel.add(x));
+    } else { gmSel.has(id) ? gmSel.delete(id) : gmSel.add(id); gmAnchor = id; }
+    gmRefresh();
+  }
+  async function gmBatch(what, date) {
+    const ids = [...gmSel].filter(id => gmailMsgs.some(m => m.id === id)); if (!ids.length) return;
+    const ms = ids.map(id => gmailMsgs.find(m => m.id === id)), list = gmailMsgs.slice(), snap = ms.map(m => ({ m, starred: m.starred, unread: m.unread }));
+    let body = null, undo = null, msg = '', remove = false;
+    const reload = () => gmailLoad();
+    if (what === 'star') { const add = !ms.every(m => m.starred); body = add ? { addLabelIds: ['STARRED'] } : { removeLabelIds: ['STARRED'] }; ms.forEach(m => m.starred = add); msg = (add ? '⭐ Starred ' : 'Stars removed from ') + ids.length; }
+    else if (what === 'read') { const read = ms.some(m => m.unread); body = read ? { removeLabelIds: ['UNREAD'] } : { addLabelIds: ['UNREAD'] }; ms.forEach(m => m.unread = !read); msg = (read ? '✓ Marked read: ' : 'Marked unread: ') + ids.length; }
+    else if (what === 'archive') { body = { removeLabelIds: ['INBOX'] }; remove = true; msg = '📥 Archived ' + ids.length; undo = () => gmailApi('messages/batchModify', false, { ids, addLabelIds: ['INBOX'] }).then(reload); }
+    else if (what === 'trash') { remove = true; msg = '🗑 Moved ' + ids.length + ' to Trash'; undo = () => Promise.all(ids.map(id => gmailApi('messages/' + id + '/untrash', false, {}))).then(reload); }
+    gmSel.clear(); gmAnchor = null;
+    if (what === 'snooze' || what === 'wake') {            // these also touch tasks, so they go one by one (but you only click once)
+      gmRefresh();
+      for (const id of ids) { const i = gmailMsgs.findIndex(x => x.id === id); if (i < 0) continue; try { what === 'snooze' ? await gmailSnooze(i, date) : await gmailUnsnooze(i); } catch (e) {} }
+      showToast((what === 'snooze' ? '⏰ Snoozed ' : '↩ Back in your Inbox: ') + ids.length); gmRefresh(); if (gmBigId) gmBigAfter(gmBigId, 0); return;
+    }
+    if (remove) gmailMsgs = gmailMsgs.filter(m => !ids.includes(m.id));
+    gmRefresh(); if (remove && gmBigId) gmBigAfter(gmBigId, 0);
+    try {
+      if (what === 'trash') await Promise.all(ids.map(id => gmailApi('messages/' + id + '/trash', false, {})));
+      else await gmailApi('messages/batchModify', false, Object.assign({ ids }, body));
+      showToast(msg, undo);
+    } catch (e) {
+      gmailMsgs = list; snap.forEach(x => { x.m.starred = x.starred; x.m.unread = x.unread; }); gmRefresh();
+      if (e.needAuth) { gmailState = 'auth'; gmailErr = e.message; renderInbox(); } else showToast('Gmail said no: ' + e.message);
+    }
+  }
+  function gmSelBarClick(e) {
+    const b = e.target.closest('[data-sb]'); if (!b) return false;
+    e.stopPropagation(); const k = b.dataset.sb;
+    if (k === 'clear') { gmSel.clear(); gmAnchor = null; gmRefresh(); }
+    else if (k === 'all') { gmailMsgs.forEach(m => gmSel.add(m.id)); gmRefresh(); }
+    else if (k === 'snooze') gmailSnoozeMenu(b, '*batch*');
+    else gmBatch(k);
+    return true;
+  }
   function gmailPrefill(m) {
     return { title: m.subject, notes: `✉ ${m.subject} — from ${m.from}\n${gmailLink(m.id)}` };
   }
@@ -4152,6 +4218,10 @@
   byId('gmailBtn').addEventListener('click', () => { if (!sideOpen) setSideOpen(true); setSideTab('mail'); });
   byId('inboxPane').addEventListener('click', e => {
     if (e.target.closest('#gmConnect')) { gmailConnect(); return; }
+    if (gmSelBarClick(e)) return;
+    const ck = e.target.closest('[data-gck]'); if (ck) { e.stopPropagation(); gmPick(ck.dataset.gck, e.shiftKey, '#inboxPane'); return; }
+    const mrow = e.target.closest('[data-gm]');
+    if (mrow && !e.target.closest('button') && (e.metaKey || e.ctrlKey || e.shiftKey)) { gmPick(gmailMsgs[+mrow.dataset.gm].id, e.shiftKey, '#inboxPane'); return; }
     const gf = e.target.closest('[data-gf]');
     if (gf) { if (gf.dataset.gf === 'refresh') { gmailLoad(); return; } gmailFilter = gf.dataset.gf; gmailQuery = ''; gmailLoad(); return; }
     const ga = e.target.closest('[data-gact]'); if (ga) { const [w, n] = ga.dataset.gact.split(':'); gmailAct(+n, w); return; }

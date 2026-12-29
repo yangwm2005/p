@@ -58,6 +58,16 @@
   .it .q button { border: 0; background: #eef2ff; border-radius: 6px; width: 25px; height: 23px; font-size: 12px; padding: 0; }
   .it .q button:hover { background: #e0e7ff; }
   .it .q button.d { background: #fee2e2; }
+  .it .ck { margin: 0 6px 0 0; width: 16px; height: 16px; vertical-align: -3px; accent-color: #4f46e5; cursor: pointer; flex-shrink: 0; }
+  .it .ckw { opacity: .0; }
+  .it:hover .ckw, .it.picked .ckw, body.picking .it .ckw { opacity: 1; }
+  .it.picked { background: #eef2ff; border-color: #818cf8; }
+  #selbar { margin: 0 10px 6px; padding: 6px 8px; background: #4f46e5; color: #fff; border-radius: 10px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 13px; }
+  #selbar b { margin-right: 4px; }
+  #selbar button { border: 0; background: rgba(255,255,255,.18); color: #fff; border-radius: 7px; padding: 4px 8px; font-size: 13px; min-height: 28px; }
+  #selbar button:hover { background: rgba(255,255,255,.32); }
+  #selbar .sp { flex: 1; }
+  #selbar button.d { background: #dc2626; }
   .note { color: #6b7280; padding: 14px 4px; font-size: 13px; }
   .note.err { color: #b91c1c; white-space: pre-wrap; }
   #more { width: 100%; margin: 6px 0; }
@@ -92,6 +102,7 @@
   @media (hover: none) {
     .it .q { opacity: 1; position: static; margin-top: 6px; gap: 6px; }
     .it .n { padding-right: 0; }
+    .it .ckw { opacity: 1; }
     .it .q button { width: 40px; height: 34px; font-size: 16px; border-radius: 8px; }
     #acts button, .tbtn, #tabs button { min-height: 36px; }
     #snz button.o { padding: 11px 8px; }
@@ -147,6 +158,7 @@
   <div id="listCol">
     <div id="tabs"></div>
     <input id="q" placeholder="Search mail (e.g. from:lin has:attachment) — Enter">
+    <div id="selbar" class="hidden"></div>
     <div id="list"></div>
   </div>
   <div id="pane"><div id="empty">Select an email to read it.<br><small>Keys: j / k move · s star · e archive · # trash · u read/unread · z undo<br>Phone: swipe a mail ← to archive, → to snooze</small></div></div>
@@ -171,7 +183,7 @@ const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localSt
 
 // ───────────── state ─────────────
 let tok = null, exp = 0, me = '', tokClient = null, tokWaiters = [];
-const S = { filter: 'inbox', q: '', msgs: [], next: '', sel: null, bodies: {}, labels: null, state: 'idle', err: '', mode: 'layout', lastUndo: null };
+const S = { picked: new Set(), anchor: null, filter: 'inbox', q: '', msgs: [], next: '', sel: null, bodies: {}, labels: null, state: 'idle', err: '', mode: 'layout', lastUndo: null };
 try { const g = JSON.parse(lsGet('mailTok_v1') || 'null'); if (g && g.e > Date.now() + 60000) { tok = g.t; exp = g.e; } } catch (e) {}
 me = lsGet('mailMe') || '';
 $('markRead').checked = lsGet('mailMarkRead') !== '0';
@@ -300,7 +312,7 @@ async function wakeDue() {
 const QUERY = { inbox: 'in:inbox', unread: 'in:inbox is:unread', starred: 'is:starred', sent: 'in:sent' };
 const TABS = [['inbox', 'Inbox'], ['unread', 'Unread'], ['starred', 'Starred'], ['snoozed', '⏰ Snoozed'], ['sent', 'Sent']];
 async function load(more) {
-  if (!more) { S.state = 'loading'; S.next = ''; render(); }
+  if (!more) { S.state = 'loading'; S.next = ''; S.picked.clear(); S.anchor = null; render(); }
   try {
     if (!more) { try { await wakeDue(); } catch (e) { if (e.needAuth) throw e; } }
     if (S.filter === 'snoozed' && !S.q.trim()) {
@@ -344,12 +356,21 @@ function render() {
   else if (S.state === 'error') L.innerHTML = `<div class="note err">${esc(S.err)}</div>`;
   else if (!S.msgs.length) L.innerHTML = `<div class="note">${S.filter === 'snoozed' && !S.q ? 'Nothing snoozed. Use ⏰ on an email to snooze it.' : 'No emails here 🎉'}</div>`;
   else L.innerHTML = groupMsgs().map(([h, ms]) => `<div class="grp">${esc(h)} <span>${ms.length}</span></div>` + ms.map(m => `
-    <div class="it${m.unread ? ' unread' : ''}${S.sel === m.id ? ' on' : ''}" data-id="${esc(m.id)}">
-      <div class="f"><span>${m.starred ? '⭐ ' : ''}${esc(m.from)}</span><span>${esc(shortDate(m.ts))}</span></div>
+    <div class="it${m.unread ? ' unread' : ''}${S.sel === m.id ? ' on' : ''}${S.picked.has(m.id) ? ' picked' : ''}" data-id="${esc(m.id)}">
+      <div class="f"><span><span class="ckw"><input type="checkbox" class="ck" data-ck${S.picked.has(m.id) ? ' checked' : ''}></span>${m.starred ? '⭐ ' : ''}${esc(m.from)}</span><span>${esc(shortDate(m.ts))}</span></div>
       <div class="s">${esc(m.subject)}</div><div class="n">${esc(m.snippet)}</div>
       <div class="q"><button type="button" data-a="star" title="Star">${m.starred ? '⭐' : '☆'}</button><button type="button" data-a="archive" title="Archive">📥</button><button type="button" data-a="snooze" title="Snooze">⏰</button><button type="button" data-a="trash" class="d" title="Move to Trash">🗑</button></div>
     </div>`).join('')).join('') + (S.next ? '<button type="button" class="tbtn" id="more">Load more</button>' : '');
+  renderBar();
   renderPane();
+}
+function renderBar() {
+  const bar = $('selbar'), n = S.picked.size;
+  document.body.classList.toggle('picking', n > 0);
+  if (!n) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
+  const snz = S.filter === 'snoozed' && !S.q.trim();
+  bar.classList.remove('hidden');
+  bar.innerHTML = `<b>${n} selected</b><button type="button" data-b="all" title="Select everything shown">All</button><button type="button" data-b="star" title="Star / unstar">⭐</button><button type="button" data-b="read" title="Mark read / unread">✓</button>${snz ? '<button type="button" data-b="wake" title="Back to Inbox now">↩ Wake</button>' : '<button type="button" data-b="archive" title="Archive">📥</button>'}<button type="button" data-b="snooze" title="Snooze">⏰</button><button type="button" data-b="trash" class="d" title="Move to Trash">🗑</button><span class="sp"></span><button type="button" data-b="clear" title="Clear selection (Esc)">✕</button>`;
 }
 function renderPane() {
   const P = $('pane'), m = S.msgs.find(x => x.id === S.sel);
@@ -437,9 +458,46 @@ function snoozeMenu(anchor, id) {
     if (!d) return;
     box.remove(); document.removeEventListener('mousedown', away, true);
     if (d <= dk(new Date())) { toast('Pick a day after today'); return; }
+    if (id === null) { batch('snooze', d); return; }
     try { await ensureLabel(SNZ); const lab = await ensureLabel(SNZ + '/' + d); act(id, 'archive', false, { add: lab, msg: '⏰ Snoozed until ' + dayLabel(d) }); }
     catch (er) { toast('Could not snooze: ' + er.message); }
   });
+}
+
+// ───────────── selecting several emails ─────────────
+const shownIds = () => groupMsgs().flatMap(g => g[1].map(m => m.id));
+function pick(id, range, additive) {
+  if (range && S.anchor && shownIds().includes(S.anchor)) {
+    const ids = shownIds(), a = ids.indexOf(S.anchor), b = ids.indexOf(id);
+    ids.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => S.picked.add(x));
+  } else { S.picked.has(id) ? S.picked.delete(id) : S.picked.add(id); S.anchor = id; }
+  render();
+}
+function clearPick() { if (S.picked.size) { S.picked.clear(); S.anchor = null; render(); } }
+async function batch(what, snzDate) {
+  const ids = [...S.picked].filter(id => S.msgs.some(m => m.id === id)); if (!ids.length) return;
+  const ms = ids.map(id => S.msgs.find(m => m.id === id)), list = S.msgs.slice(), snap = ms.map(m => ({ m, starred: m.starred, unread: m.unread }));
+  let body = null, undo = null, msg = '', remove = false, lab = '';
+  if (what === 'star') { const add = !ms.every(m => m.starred); body = add ? { addLabelIds: ['STARRED'] } : { removeLabelIds: ['STARRED'] }; ms.forEach(m => m.starred = add); msg = (add ? '⭐ Starred ' : 'Stars removed from ') + ids.length; }
+  else if (what === 'read') { const read = ms.some(m => m.unread); body = read ? { removeLabelIds: ['UNREAD'] } : { addLabelIds: ['UNREAD'] }; ms.forEach(m => m.unread = !read); msg = (read ? '✓ Marked read: ' : 'Marked unread: ') + ids.length; }
+  else if (what === 'archive') { body = { removeLabelIds: ['INBOX'] }; remove = true; msg = '📥 Archived ' + ids.length; undo = () => api('messages/batchModify', { body: { ids, addLabelIds: ['INBOX'] } }).then(() => load()); }
+  else if (what === 'trash') { remove = true; msg = '🗑 Moved ' + ids.length + ' to Trash'; undo = () => Promise.all(ids.map(id => api('messages/' + id + '/untrash', { body: {} }))).then(() => load()); }
+  else if (what === 'snooze') {
+    try { await ensureLabel(SNZ); lab = await ensureLabel(SNZ + '/' + snzDate); } catch (e) { toast('Could not snooze: ' + e.message); return; }
+    body = { removeLabelIds: ['INBOX'], addLabelIds: [lab] }; remove = true; msg = '⏰ Snoozed ' + ids.length + ' until ' + dayLabel(snzDate);
+    undo = () => api('messages/batchModify', { body: { ids, addLabelIds: ['INBOX'], removeLabelIds: [lab] } }).then(() => load());
+  } else if (what === 'wake') { remove = true; msg = '↩ ' + ids.length + ' back in your Inbox'; }
+  if (remove) { S.msgs = S.msgs.filter(m => !ids.includes(m.id)); if (ids.includes(S.sel)) S.sel = null; }
+  S.picked.clear(); S.anchor = null; render();
+  try {
+    if (what === 'trash') await Promise.all(ids.map(id => api('messages/' + id + '/trash', { body: {} })));
+    else if (what === 'wake') { const g = {}; ms.forEach(m => (g[m.snoozeLabel] = g[m.snoozeLabel] || []).push(m.id)); await Promise.all(Object.keys(g).map(l => api('messages/batchModify', { body: { ids: g[l], addLabelIds: ['INBOX', 'UNREAD'], removeLabelIds: [l] } }))); }
+    else await api('messages/batchModify', { body: Object.assign({ ids }, body) });
+    S.lastUndo = undo; toast(msg, undo);
+  } catch (e) {
+    S.msgs = list; snap.forEach(x => { x.m.starred = x.starred; x.m.unread = x.unread; }); render();
+    if (e.needAuth) showLogin(e.message); else toast('Gmail said no: ' + e.message);
+  }
 }
 
 // ───────────── events ─────────────
@@ -448,6 +506,9 @@ $('q').addEventListener('keydown', e => { if (e.key === 'Enter') { S.q = e.targe
 $('list').addEventListener('click', e => {
   if (e.target.id === 'more') { load(true); return; }
   const it = e.target.closest('.it'); if (!it || it.dataset.swiped) return; const id = it.dataset.id;
+  if (e.target.closest('[data-ck]')) { e.stopPropagation(); pick(id, e.shiftKey); return; }
+  if (e.metaKey || e.ctrlKey) { pick(id, false); return; }
+  if (e.shiftKey) { pick(id, true); return; }
   const a = e.target.closest('[data-a]');
   if (a) { e.stopPropagation(); if (a.dataset.a === 'snooze') snoozeMenu(a, id); else act(id, a.dataset.a); return; }
   select(id);
@@ -472,6 +533,13 @@ $('list').addEventListener('click', e => {
     else if (dx > 90) snoozeMenu(it, id);
   });
 })();
+$('selbar').addEventListener('click', e => {
+  const b = e.target.closest('[data-b]'); if (!b) return; const k = b.dataset.b;
+  if (k === 'clear') clearPick();
+  else if (k === 'all') { shownIds().forEach(id => S.picked.add(id)); render(); }
+  else if (k === 'snooze') snoozeMenu(b, null);
+  else batch(k);
+});
 $('pane').addEventListener('click', e => {
   const b = e.target.closest('[data-p]'), bk = e.target.closest('#back');
   if (bk) { document.body.classList.remove('reading'); S.sel = null; render(); return; }
@@ -482,8 +550,16 @@ $('pane').addEventListener('click', e => {
   else act(id, k);
 });
 document.addEventListener('keydown', e => {
-  if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test((e.target || {}).tagName || '')) return;
+  if (/INPUT|TEXTAREA|SELECT/.test((e.target || {}).tagName || '')) return;
   if ($('main').classList.contains('hidden')) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); shownIds().forEach(id => S.picked.add(id)); render(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'x' && S.sel) { pick(S.sel, false); return; }
+  if (e.key === 'Escape' && S.picked.size) { clearPick(); return; }
+  if (S.picked.size) {
+    const m = { s: 'star', e: 'archive', '#': 'trash', Delete: 'trash', u: 'read' }[e.key];
+    if (m) { e.preventDefault(); batch(m); return; }
+  }
   const i = idx(S.sel);
   if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); const n = S.msgs[Math.min(S.msgs.length - 1, i + 1)]; if (n) select(n.id); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); const n = S.msgs[Math.max(0, i - 1)]; if (n) select(n.id); }
