@@ -461,6 +461,12 @@
     .month-day { cursor: pointer; }
     .month-event.month-more { background: #f3f4f6; color: #6b7280; }
     .day-column { cursor: cell; }
+    body.focus .topbar, body.focus .gcal-toolbar, body.focus #tasksPanel, body.focus #buildTag { display: none !important; }
+    body.focus .app { max-width: none; padding-left: 10px; padding-right: 10px; }
+    body.focus .controls { margin-top: 6px; margin-bottom: 6px; }
+    body.focus .time-body { max-height: calc(100vh - 175px); min-height: 360px; }
+    body.focus #focusBtn { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+    .fh { margin-top: 2px; font-size: 10px; font-weight: 700; color: #b45309; background: #fef3c7; border-radius: 8px; padding: 0 5px; cursor: pointer; display: inline-block; }
     .allday-row { display: flex; position: relative; border-bottom: 1px solid #e5e7eb; background: #fcfcfd; min-height: 28px; max-height: 118px; }   /* default: 5 rows, then scroll */
     .allday-row.custom { max-height: none; }
     .allday-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
@@ -914,6 +920,7 @@
     </div></div>
     <div class="nav">
       <button id="newBtn" class="new-btn hidden">＋ New</button>
+      <button id="focusBtn" class="split-btn" title="Focus on events: hide the top panels and the tasks, give the calendar the whole screen (F)">🎯 Focus</button>
       <button id="splitBtn" class="split-btn hidden" title="Day view: calendar on the left half, details on the right half">◧ Split</button>
       <button id="prevBtn">‹ Previous</button>
       <button id="todayBtn" class="today-btn">Today</button>
@@ -924,7 +931,7 @@
 
   <div class="gcal-banner hidden" id="gcalBanner"></div>
   <div id="draftBar" class="hidden"></div>
-  <div id="buildTag" title="Version of this page. If it is not the newest, reload with Cmd+Shift+R (Ctrl+Shift+R)">build 2026-12-27 · Inbox</div>
+  <div id="buildTag" title="Version of this page. If it is not the newest, reload with Cmd+Shift+R (Ctrl+Shift+R)">build 2026-12-30 · Focus</div>
 
   <div class="calendar-container">
     <div id="calendarContent">
@@ -1093,6 +1100,7 @@
   try { tagCols = JSON.parse(localStorage.getItem('gcalTagCols') || '[]'); } catch(e) {}
   let boardKeepAdd = null;    // keep the quick-add box open on this list after adding
   try { boardShowDone = localStorage.getItem('gcalBoardDone') === '1'; } catch(e) {}
+  let focusMode = false; try { focusMode = localStorage.getItem('gcalFocus') === '1'; } catch(e) {}   // Focus mode: calendar events first, everything else out of the way
   let boardMode = 'lists', boardShowNoDate = false, boardRangeStart = null, boardWeeks = 60, boardAnchor = null, boardKeepAddDay = null;   // Board layouts: 'lists' (status columns) or 'week' (Mon–Sun)
   try { boardMode = ['week', 'tags'].includes(localStorage.getItem('gcalBoardMode')) ? localStorage.getItem('gcalBoardMode') : 'lists'; boardShowNoDate = localStorage.getItem('gcalBoardNoDate') === '1'; } catch(e) {}
   const mondayOf = d => { const m = new Date(d); m.setHours(0, 0, 0, 0); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m; };
@@ -1569,6 +1577,13 @@
   function pad2(n) { return String(n).padStart(2, '0'); }
   function fmtTime(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
   let toastTimer = null;
+  function setFocus(on) {
+    focusMode = !!on;
+    document.body.classList.toggle('focus', focusMode);
+    const b = document.getElementById('focusBtn'); if (b) b.textContent = focusMode ? '🎯 Focus on' : '🎯 Focus';
+    try { localStorage.setItem('gcalFocus', focusMode ? '1' : '0'); } catch(e) {}
+    render();
+  }
   function showToast(msg, undo) {
     let t = document.getElementById('toast');
     if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.appendChild(t); }
@@ -3497,7 +3512,9 @@
     // All-day row: multi-day events are single bars that span their days (stacked on top);
     // single-day events and tasks sit underneath them in each day. 5 rows are shown, then it scrolls; drag the bottom edge to resize.
     const nD = days.length, bars = new Map();
-    days.forEach((d, di) => getEventsForDate(d).filter(ev => ev.allDay).forEach(ev => {
+    let hiddenTasks = 0;
+    if (focusMode) { const seen = new Set(); days.forEach(d => getEventsForDate(d).forEach(ev => { if (ev.allDay && ev.kind === 'task') seen.add(ev.raw.id); })); hiddenTasks = seen.size; }
+    days.forEach((d, di) => getEventsForDate(d).filter(ev => ev.allDay && !(focusMode && ev.kind === 'task')).forEach(ev => {
       const r = ev.raw, k = ev.kind + '|' + (r.calendarId || r.listId || '') + '|' + (r.id || ('?' + di + ev.title));
       const f = bars.get(k);
       if (f) f.e = di; else bars.set(k, { ev, s: di, e: di, idx: regItem(ev) });
@@ -3521,7 +3538,7 @@
     const allBars = multiBars.concat(oneDay), rows = Math.max(1, ...allBars.map(x => x.lane + 1));
     const firstKey = fdk(days[0]), lastKey = fdk(days[nD - 1]);
     let custom = 0; try { custom = parseInt(localStorage.getItem('gcalAlldayH') || '0', 10) || 0; } catch(e) {}
-    html += `<div class="allday-row${custom ? ' custom' : ''}"${custom ? ` style="height:${custom}px"` : ''}><div class="time-gutter allday-label">all-day</div><div class="allday-scroll"><div class="allday-stack"><div class="allday-cells">`;
+    html += `<div class="allday-row${custom ? ' custom' : ''}"${custom ? ` style="height:${custom}px"` : ''}><div class="time-gutter allday-label">all-day${hiddenTasks ? `<div class="fh" id="focusHint" title="${hiddenTasks} task(s) hidden in Focus mode — click to show everything">☑ ${hiddenTasks}</div>` : ''}</div><div class="allday-scroll"><div class="allday-stack"><div class="allday-cells">`;
     days.forEach(d => { html += `<div class="allday-cell" data-date="${fdk(d)}"></div>`; });
     html += `</div><div class="allday-bars" style="grid-template-columns:repeat(${nD},minmax(0,1fr));grid-template-rows:repeat(${rows},20px)">`;
     allBars.forEach(x => {
@@ -3600,6 +3617,7 @@
       });
     });
     attachRangeSelect(root, '.allday-cell');
+    const fh = root.querySelector('#focusHint'); if (fh) fh.addEventListener('click', e => { e.stopPropagation(); setFocus(false); });
     const grip = root.querySelector('.allday-grip'), arow = root.querySelector('.allday-row');
     if (grip && arow) {
       grip.addEventListener('mousedown', e => {
@@ -4215,6 +4233,14 @@
     if (t === 'mail') { renderInbox(); if (gmailState === 'idle') { let g = false; try { g = !!localStorage.getItem('gmailGranted'); } catch(e) {} if (g) gmailLoad(); } }
   }
   byId('sideTabs').addEventListener('click', e => { const b = e.target.closest('[data-stab]'); if (b) setSideTab(b.dataset.stab); });
+  byId('focusBtn').addEventListener('click', () => setFocus(!focusMode));
+  document.body.classList.toggle('focus', focusMode); byId('focusBtn').textContent = focusMode ? '🎯 Focus on' : '🎯 Focus';
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'f' && e.key !== 'F') return;
+    if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test((e.target || {}).tagName || '') || (e.target && e.target.isContentEditable)) return;
+    if (document.querySelector('.drawer.open, #gmBig')) return;
+    setFocus(!focusMode);
+  });
   byId('gmailBtn').addEventListener('click', () => { if (!sideOpen) setSideOpen(true); setSideTab('mail'); });
   byId('inboxPane').addEventListener('click', e => {
     if (e.target.closest('#gmConnect')) { gmailConnect(); return; }
