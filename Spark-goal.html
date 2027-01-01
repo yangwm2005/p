@@ -199,7 +199,23 @@
     .gt-row { grid-template-columns:110px 1fr; }
     .guide th, .guide td { padding:5px 6px; font-size:.82rem; }
   }
+  .goals-grid { align-items:start; }
+  .goal-panel { scroll-margin-top:64px; }
+  .goal-nav { position:sticky; top:0; z-index:20; display:flex; gap:8px; align-items:center; padding:8px 0; margin-bottom:8px; background:var(--bg); }
+  .goal-nav[hidden] { display:none; }
+  .goal-chips { display:flex; gap:6px; overflow-x:auto; min-width:0; }
+  .goal-nav button { flex:0 0 auto; min-height:36px; background:#fff; color:var(--text); border:1px solid #d1d5db; white-space:nowrap; }
+  .goal-chips button { border-radius:999px; max-width:200px; overflow:hidden; text-overflow:ellipsis; font-weight:500; }
+  .goal-chips i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; }
+  .fold-btn { background:#f3f4f6; color:#374151; min-width:34px; min-height:34px; padding:0; }
+  .goal-summary { display:none; font-size:.8rem; color:var(--muted); margin-top:6px; cursor:pointer; }
+  .goal-panel.collapsed .goal-body { display:none; }
+  .goal-name { display:none; flex:1; min-width:0; font-weight:700; overflow-wrap:anywhere; cursor:pointer; }
+  .goal-panel.collapsed .goal-name { display:block; }
+  .goal-panel.collapsed input.goal-title { display:none; }
+  .goal-panel.collapsed .goal-summary { display:block; }
   @media print {
+    .goal-panel.collapsed .goal-body { display:block; }
     body:has(.modal-bg.open) main, body:has(.modal-bg.open) > footer { display:none !important; }
     .modal-bg:not(.open) { display:none !important; }
     header, .toolbar, .today-strip, .no-print { display:none !important; }
@@ -242,6 +258,7 @@
 </header>
 <main>
   <div class="today-strip" id="todayStrip"></div>
+  <nav class="goal-nav no-print" id="goalNav" aria-label="Jump to goal" hidden></nav>
   <div class="goals-grid" id="goals"></div>
   <div class="card" id="emptyState" style="display:none;">
     <div class="empty">No goals yet. Click “+ New goal” to start.</div>
@@ -388,6 +405,7 @@
     <h3>看整體進度</h3>
     <ul>
       <li>月曆總覽、工作表、備份與說明都收在右上角的 <strong>☰ Menu</strong>。</li>
+      <li>目標多的時候：按卡片上的 <strong>▾</strong> 收合，或用 <strong>Collapse all</strong> 全部收合；點上方的目標名稱可直接跳到該目標。</li>
       <li><strong>Gantt</strong>：用甘特圖看 1、2、3 個月內進行中的目標。</li>
       <li><strong>Month / 3-month overview</strong>：用月曆看每天完成情形。</li>
       <li><strong>Printable worksheet</strong>：列印工作表。</li>
@@ -455,6 +473,7 @@
     <h3>See the bigger picture</h3>
     <ul>
       <li>The overview, worksheet, backups and this guide are in <strong>☰ Menu</strong> at the top.</li>
+      <li>With many goals: press <strong>▾</strong> on a card to fold it, or <strong>Collapse all</strong>; tap a goal name in the top bar to jump to it.</li>
       <li><strong>Gantt</strong>: ongoing goals over 1, 2 or 3 months.</li>
       <li><strong>Month / 3-month overview</strong>: daily completion on a calendar.</li>
       <li><strong>Printable worksheet</strong>: a paper summary.</li>
@@ -703,6 +722,7 @@ function addGoal() {
   state.goals.push({ id: uid(), goalText: '', goalWhy: '', goalStart: isoDate(new Date()),
     timePlan: '', timeDays: '', timeAt: '', obstacles: [], weeks: {}, days: {}, planWeeks: DEFAULT_WEEKS });
   save(); render();
+  jumpToGoal(state.goals[state.goals.length - 1].id);
 }
 function deleteGoal(id) {
   if (!confirm('Delete this goal and its tracking data?')) return;
@@ -717,6 +737,7 @@ function updateGoal(id, field, value) {
     g[field] = value;
   }
   save();
+  if (field === 'goalText') renderGoalNav();
   if (['timeDays','timeAt','goalText','timePlan','goalStart','planWeeks'].includes(field)) renderTodayStrip();
 }
 function addObstacle(id) {
@@ -904,7 +925,9 @@ function render() {
         <button class="btn-danger no-print" onclick="removeObstacle('${g.id}',${i})">×</button>`;
       ol.appendChild(div);
     });
+    makeFoldable(panel, g);
   });
+  renderGoalNav();
 }
 
 /* ---------- Overview ---------- */
@@ -1184,6 +1207,69 @@ function renderJournalHistory() {
     <h3 style="margin-bottom:4px;">Progress so far: ${escapeHtml(g.goalText || '(untitled goal)')}</h3>
     <div class="jr-text">${now ? `${now.value}% toward the goal (rated in week ${now.week})` : 'Not rated yet.'}</div>
     ${weeks || '<div class="empty">Your notes will build up here, week by week.</div>'}`;
+}
+
+/* ---------- Fold & jump ---------- */
+const FOLD_KEY = 'spark_folded';   // per device, not synced
+let folded = new Set();
+try { folded = new Set(JSON.parse(localStorage.getItem(FOLD_KEY)) || []); } catch {}
+function panelOf(id) { return [...document.querySelectorAll('.goal-panel')].find(p => p.dataset.id === id); }
+function setFolded(id, fold) {
+  fold ? folded.add(id) : folded.delete(id);
+  localStorage.setItem(FOLD_KEY, JSON.stringify([...folded]));
+  const panel = panelOf(id); if (!panel) return;
+  panel.classList.toggle('collapsed', fold);
+  const btn = panel.querySelector('.fold-btn');
+  btn.textContent = fold ? '▸' : '▾';
+  btn.setAttribute('aria-expanded', String(!fold));
+  const typed = panel.querySelector('input.goal-title').value;
+  panel.querySelector('.goal-name').textContent = typed || '(untitled goal)';
+  btn.title = fold ? 'Open goal' : 'Collapse goal';
+  renderGoalNav();
+}
+function foldAll() {
+  const fold = state.goals.some(g => !folded.has(g.id));
+  state.goals.forEach(g => setFolded(g.id, fold));
+}
+function jumpToGoal(id) {
+  setFolded(id, false);
+  panelOf(id).scrollIntoView({ behavior:'smooth', block:'start' });
+}
+function renderGoalNav() {
+  const nav = document.getElementById('goalNav');
+  nav.hidden = state.goals.length < 2;
+  const left = nav.querySelector('.goal-chips')?.scrollLeft || 0;
+  const anyOpen = state.goals.some(g => !folded.has(g.id));
+  nav.innerHTML = `<button onclick="foldAll()">${anyOpen ? 'Collapse all' : 'Open all'}</button>
+    <div class="goal-chips">${state.goals.map(g => `<button onclick="jumpToGoal('${g.id}')" title="${escapeHtml(g.goalText)}"><i style="background:${goalColor(g)}"></i>${escapeHtml(g.goalText || '(untitled)')}</button>`).join('')}</div>`;
+  nav.querySelector('.goal-chips').scrollLeft = left;
+}
+function foldSummary(g) {
+  const week = currentWeekNumber(g), r = weekRollup(g, week), p = latestProgress(g);
+  return `Week ${week}/${planWeeks(g)} · ${r.done}/${r.scheduled} days done` + (p ? ` · ${p.value}% toward goal` : '');
+}
+// Split a freshly drawn card into an always-visible head and a foldable body.
+function makeFoldable(panel, g) {
+  const head = panel.firstElementChild;
+  const body = document.createElement('div');
+  body.className = 'goal-body';
+  while (head.nextSibling) body.appendChild(head.nextSibling);
+  const summary = document.createElement('div');
+  summary.className = 'goal-summary';
+  summary.textContent = foldSummary(g);
+  summary.onclick = () => setFolded(g.id, false);
+  panel.append(summary, body);
+  const btn = document.createElement('button');
+  btn.className = 'fold-btn no-print';
+  btn.onclick = () => setFolded(g.id, !folded.has(g.id));
+  head.insertBefore(btn, head.lastElementChild);
+  const input = head.querySelector('input.goal-title');
+  const name = document.createElement('span');
+  name.className = 'goal-name';
+  name.textContent = g.goalText || '(untitled goal)';
+  name.onclick = () => setFolded(g.id, false);
+  input.after(name);
+  setFolded(g.id, folded.has(g.id));
 }
 
 /* ---------- Header menu ---------- */
