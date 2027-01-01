@@ -155,6 +155,15 @@
   .gt-dot.missed { background:var(--red); border:1px solid var(--red); }
   .gt-dot.due { background:#fff; border:2px solid var(--accent); }
   .gt-dot.upcoming { background:#fff; border:1px solid #9ca3af; }
+  .jr-day { display:flex; gap:10px; align-items:flex-start; padding:6px 0; border-top:1px dashed #e5e7eb; }
+  .jr-day .jr-date { flex:0 0 130px; font-size:.82rem; font-weight:700; }
+  .jr-day .jr-date label { margin:2px 0 0; font-weight:400; }
+  .jr-day textarea, .jr-week textarea { resize:vertical; }
+  .jr-week input[type=range] { width:100%; }
+  .jr-bar { display:grid; grid-template-columns:110px 1fr 44px; gap:8px; align-items:center; font-size:.75rem; margin:3px 0; }
+  .jr-bar div { height:10px; background:#e5e7eb; border-radius:5px; overflow:hidden; }
+  .jr-bar i { display:block; height:100%; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  .jr-text { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; margin:4px 0; }
   @media print {
     .modal-bg:not(.open) { display:none !important; }
     header, .toolbar, .today-strip, .no-print { display:none !important; }
@@ -261,6 +270,24 @@
       <button class="btn-secondary" onclick="openGantt()">This month</button>
     </div>
     <div id="ganttContent"></div>
+  </div>
+</div>
+
+<div class="modal-bg" id="journalModal">
+  <div class="modal">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
+      <h2 style="margin:0;">Reflection &amp; progress</h2>
+      <div class="no-print">
+        <button class="btn-primary" onclick="window.print()">Print</button>
+        <button class="btn-secondary" onclick="closeJournal()">Close</button>
+      </div>
+    </div>
+    <div class="ov-controls no-print">
+      <select id="jrGoal" onchange="openJournal(this.value)"></select>
+      <select id="jrWeek" onchange="jrWeekNo = Number(this.value); renderJournal()"></select>
+    </div>
+    <div id="journalContent"></div>
+    <div id="journalHistory"></div>
   </div>
 </div>
 
@@ -400,15 +427,15 @@ function isDone(g, dateIso) { return !!(g.days && g.days[dateIso] && g.days[date
 function toggleDay(goalId, dateIso) {
   const g = getGoal(goalId); if (!g) return;
   const days = ensureDays(g);
-  if (days[dateIso] && days[dateIso].done) delete days[dateIso];
-  else days[dateIso] = { done: true };
+  days[dateIso] = { ...days[dateIso], done: !isDone(g, dateIso), t: Date.now() };
   save(); render();
   if (document.getElementById('overviewModal').classList.contains('open')) renderOverview();
   toast(isDone(g, dateIso) ? 'Marked done' : 'Unmarked');
 }
 function markTodayDone(goalId) {
   const g = getGoal(goalId); if (!g) return;
-  ensureDays(g)[isoDate(new Date())] = { done: true };
+  const days = ensureDays(g), today = isoDate(new Date());
+  days[today] = { ...days[today], done: true, t: Date.now() };
   save(); render();
   if (document.getElementById('overviewModal').classList.contains('open')) renderOverview();
   toast('Today marked done');
@@ -482,6 +509,7 @@ function renderTodayStrip() {
           ${g.timePlan ? `<span class="today-goal"> — ${escapeHtml(g.timePlan)}</span>` : ''}
           ${done ? `<span class="today-done"> ✓ done</span>` : ''}</span>
         ${done ? '' : `<button class="btn-success btn-mini" onclick="markTodayDone('${g.id}')">Mark done</button>`}
+        <button class="btn-secondary btn-mini" onclick="openJournal('${g.id}')">📝 Note</button>
       </div>`;
     });
   }
@@ -502,7 +530,6 @@ function updateGoal(id, field, value) {
   const g = getGoal(id); if (!g) return;
   if (field === 'planWeeks') {
     g.planWeeks = clampWeeks(value);
-    if (g.weeks) Object.keys(g.weeks).forEach(k => { if (parseInt(k,10) > g.planWeeks) delete g.weeks[k]; });
   } else {
     g[field] = value;
   }
@@ -523,12 +550,13 @@ function cycleWeek(id, week) {
   const order = [undefined, 'g', 'y', 'r'];
   const next = order[(order.indexOf(g.weeks[week].status) + 1) % order.length];
   if (next) g.weeks[week].status = next; else delete g.weeks[week].status;
+  g.weeks[week].t = Date.now();
   save(); render();
 }
 function setWeekNote(id, week, note) {
   const g = getGoal(id);
   g.weeks[week] = g.weeks[week] || {};
-  g.weeks[week].note = note; save();
+  g.weeks[week].note = note; g.weeks[week].t = Date.now(); save();
 }
 
 function renderCalendar(goal) {
@@ -569,6 +597,7 @@ function renderCalendar(goal) {
 function render() {
   renderTodayStrip();
   if (ganttOpen()) queueMicrotask(renderGantt);
+  if (journalOpen()) queueMicrotask(renderJournal);
   const container = document.getElementById('goals');
   container.innerHTML = '';
   document.getElementById('emptyState').style.display = state.goals.length ? 'none' : 'block';
@@ -620,6 +649,10 @@ function render() {
       </div>
       <div class="goal-meta" style="margin-top:4px; color:var(--muted); font-size:.78rem;">
         Plan window: ${planStart(g).toLocaleDateString()} → ${planEnd(g).toLocaleDateString()} (${totalWeeks} week${totalWeeks===1?'':'s'})
+      </div>
+      <div class="no-print" style="margin-top:8px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <button class="btn-primary btn-mini" onclick="openJournal('${g.id}')">📝 Reflect</button>
+        <span style="font-size:.8rem; color:var(--muted);">${latestProgress(g) ? `${latestProgress(g).value}% toward the goal` : 'Progress not rated yet'}</span>
       </div>
       <label>Allocate time — when &amp; where</label>
       <input type="text" value="${escapeHtml(g.timePlan)}" placeholder="e.g. Mon/Wed/Fri 7:00 a.m. — park run" onchange="updateGoal('${g.id}','timePlan',this.value)">
@@ -851,7 +884,7 @@ function renderGantt() {
     }
     return `<div class="gt-row">
       <div class="gt-name" style="border-left:4px solid ${color}">${escapeHtml(g.goalText || '(untitled goal)')}
-        <small>${short(planStart(g))} – ${short(planEnd(g))} · ${done}/${scheduled} done</small></div>
+        <small>${short(planStart(g))} – ${short(planEnd(g))} · ${done}/${scheduled} done${latestProgress(g) ? ' · ' + latestProgress(g).value + '% toward goal' : ''}</small></div>
       <div class="gt-track" style="--goal-color:${color}">${grid}${bar}${today}</div>
     </div>`;
   }).join('');
@@ -868,6 +901,106 @@ function renderGantt() {
       ${months === 1 ? '<span>Dots are scheduled days; click one to tick it</span>' : ''}
     </div>` : '<div class="empty">No goals run during this period.</div>')
     + (hidden ? `<div class="empty">${hidden} goal(s) outside this period are not shown.</div>` : '');
+}
+
+/* ---------- Reflection & progress ---------- */
+let jrGoalId = null, jrWeekNo = 1;
+function journalOpen() { return document.getElementById('journalModal').classList.contains('open'); }
+function openJournal(id) {
+  const g = getGoal(id); if (!g) return;
+  jrGoalId = id; jrWeekNo = currentWeekNumber(g);
+  document.getElementById('journalModal').classList.add('open');
+  renderJournal();
+}
+function closeJournal() { document.getElementById('journalModal').classList.remove('open'); render(); }
+function latestProgress(g) {
+  for (let w = planWeeks(g); w >= 1; w--) {
+    const p = g.weeks[w] && g.weeks[w].progress;
+    if (typeof p === 'number') return { week: w, value: p };
+  }
+  return null;
+}
+function setDayNote(iso, value) {
+  const g = getGoal(jrGoalId); if (!g) return;
+  const days = ensureDays(g);
+  days[iso] = { ...days[iso], note: value, t: Date.now() };
+  save(); renderJournalHistory();
+}
+function setWeekField(field, value) {
+  const g = getGoal(jrGoalId); if (!g) return;
+  g.weeks[jrWeekNo] = { ...g.weeks[jrWeekNo], [field]: value, t: Date.now() };
+  save(); renderJournalHistory();
+}
+function renderJournal() {
+  const g = getGoal(jrGoalId);
+  if (!g) { document.getElementById('journalModal').classList.remove('open'); return; }
+  document.getElementById('jrGoal').innerHTML = state.goals.map(x =>
+    `<option value="${x.id}" ${x.id === g.id ? 'selected' : ''}>${escapeHtml(x.goalText || '(untitled goal)')}</option>`).join('');
+  jrWeekNo = Math.min(jrWeekNo, planWeeks(g));
+  document.getElementById('jrWeek').innerHTML = Array.from({length: planWeeks(g)}, (_, i) => {
+    const r = weekRange(g, i + 1);
+    return `<option value="${i+1}" ${i+1 === jrWeekNo ? 'selected' : ''}>Week ${i+1}: ${r.start.toLocaleDateString()} – ${r.end.toLocaleDateString()}</option>`;
+  }).join('');
+
+  const { start, end } = weekRange(g, jrWeekNo);
+  const todayIso = isoDate(new Date());
+  let days = '';
+  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    const iso = isoDate(d), entry = g.days[iso] || {}, future = iso > todayIso;
+    const sched = dayMatches(g, dayShortFromDate(d));
+    days += `<div class="jr-day">
+      <div class="jr-date">${d.toLocaleDateString(undefined, {weekday:'short', month:'short', day:'numeric'})}
+        <label><input type="checkbox" ${entry.done ? 'checked' : ''} ${sched && !future ? '' : 'disabled'}
+          onchange="toggleDay('${g.id}','${iso}')"> ${sched ? 'done' : 'not scheduled'}</label></div>
+      <textarea rows="2" ${future ? 'disabled' : ''} placeholder="${future ? '' : 'What did you actually do? How did it go?'}"
+        oninput="setDayNote('${iso}', this.value)">${escapeHtml(entry.note || '')}</textarea>
+    </div>`;
+  }
+  const w = g.weeks[jrWeekNo] || {};
+  const rated = typeof w.progress === 'number';
+  const prev = latestProgress(g);
+  const field = (key, label) => `<label>${label}</label>
+    <textarea rows="2" oninput="setWeekField('${key}', this.value)">${escapeHtml(w[key] || '')}</textarea>`;
+  document.getElementById('journalContent').innerHTML = `
+    <div class="no-print">
+      <div class="sheet"><h3>Daily notes</h3>${days}</div>
+      <div class="sheet jr-week"><h3>Week ${jrWeekNo} reflection</h3>
+        ${field('win', 'What really moved the goal forward?')}
+        ${field('block', 'What got in the way?')}
+        ${field('note', 'Next week: one thing to do')}
+        <label>How far are you toward the goal now? <strong id="jrPct">${rated ? w.progress + '%' : 'not rated yet'}</strong></label>
+        <input type="range" min="0" max="100" step="5" value="${rated ? w.progress : (prev ? prev.value : 0)}"
+          oninput="document.getElementById('jrPct').textContent = this.value + '%'; setWeekField('progress', Number(this.value))">
+      </div>
+    </div>`;
+  renderJournalHistory();
+}
+function renderJournalHistory() {
+  const g = getGoal(jrGoalId); if (!g) return;
+  const bar = (label, value, color) => `<div class="jr-bar"><span>${label}</span>
+    <div><i style="width:${value || 0}%; background:${color};"></i></div><span>${value === null ? '—' : value + '%'}</span></div>`;
+  const now = latestProgress(g);
+  let weeks = '';
+  for (let n = 1; n <= planWeeks(g); n++) {
+    const w = g.weeks[n] || {}, r = weekRollup(g, n), { start, end } = weekRange(g, n);
+    let notes = '';
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+      const note = g.days[isoDate(d)] && g.days[isoDate(d)].note;
+      if (note) notes += `<div class="jr-text"><strong>${d.toLocaleDateString(undefined, {weekday:'short', month:'short', day:'numeric'})}:</strong> ${escapeHtml(note)}</div>`;
+    }
+    const rated = typeof w.progress === 'number';
+    if (!rated && !notes && !w.win && !w.block && !w.note && !r.done) continue;
+    const text = [['Moved forward', w.win], ['In the way', w.block], ['Next', w.note]]
+      .filter(x => x[1]).map(x => `<div class="jr-text"><strong>${x[0]}:</strong> ${escapeHtml(x[1])}</div>`).join('');
+    weeks += `<div class="sheet"><h3>Week ${n}</h3>
+      ${bar('Days done', r.scheduled ? Math.round(r.ratio * 100) : null, '#9ca3af')}
+      ${bar('Toward goal', rated ? w.progress : null, goalColor(g))}
+      ${text}${notes}</div>`;
+  }
+  document.getElementById('journalHistory').innerHTML = `
+    <h3 style="margin-bottom:4px;">Progress so far: ${escapeHtml(g.goalText || '(untitled goal)')}</h3>
+    <div class="jr-text">${now ? `${now.value}% toward the goal (rated in week ${now.week})` : 'Not rated yet.'}</div>
+    ${weeks || '<div class="empty">Your notes will build up here, week by week.</div>'}`;
 }
 
 /* ---------- Worksheet ---------- */
@@ -1099,6 +1232,13 @@ function stampChanges() {
 }
 function writeLocal() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
 
+function mergeEntries(win, lose) {
+  const out = { ...win };
+  Object.entries(lose || {}).forEach(([k, v]) => {
+    if (!out[k] || (v.t || 0) > (out[k].t || 0)) out[k] = v;
+  });
+  return out;
+}
 // Combine two copies: newest edit of each goal wins; a deletion beats older edits.
 function mergeStates(local, remote) {
   const a = normalize(local), b = normalize(remote);
@@ -1107,7 +1247,12 @@ function mergeStates(local, remote) {
   const byId = new Map(a.goals.map(g => [g.id, g]));
   b.goals.forEach(g => {
     const mine = byId.get(g.id);
-    if (!mine || (g.updatedAt || 0) >= (mine.updatedAt || 0)) byId.set(g.id, (g.color || !mine) ? g : { ...g, color: mine.color });
+    if (!mine) { byId.set(g.id, g); return; }
+    const newer = (g.updatedAt || 0) >= (mine.updatedAt || 0);
+    const win = newer ? g : mine, lose = newer ? mine : g;
+    const merged = { ...win, days: mergeEntries(win.days, lose.days), weeks: mergeEntries(win.weeks, lose.weeks) };
+    if (!merged.color && lose.color) merged.color = lose.color;
+    byId.set(g.id, merged);
   });
   byId.forEach((g, id) => { if (deleted[id] && deleted[id] >= (g.updatedAt || 0)) byId.delete(id); });
   const first = b.orderAt >= a.orderAt ? b : a;   // tie: cloud order, so devices agree
@@ -1127,7 +1272,7 @@ function cloudRef(u) { return fbDb.collection('users').doc(u.uid).collection('sp
 
 function isTyping() {
   const el = document.activeElement;
-  return !!el && /^(INPUT|TEXTAREA)$/.test(el.tagName) && !!el.closest('#goals');
+  return !!el && /^(INPUT|TEXTAREA)$/.test(el.tagName) && !!el.closest('#goals, #journalContent');
 }
 function applyRemote(remote) {
   // Don't redraw under the cursor; apply once the field is left.
