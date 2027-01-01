@@ -5615,7 +5615,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.24 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.25 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -6117,7 +6117,7 @@ function insertNewCheckboxLine(currentLine) {
                 '<input type="date" id="rpDate" value="' + cur + '">' +
                 '<div><button type="button" data-d="1">Tomorrow</button><button type="button" data-d="mon">Next Mon</button><button type="button" data-d="7">+1 week</button></div>' +
                 '<div style="margin-top:8px;"><button type="button" class="primary" id="rpOk">Set</button><button type="button" id="rpClear">Clear</button><button type="button" id="rpCancel">Cancel</button></div>' +
-                '<div style="margin-top:6px;color:#777;line-height:1.35;">On that day the item is copied into that day\'s cell of the current WeekNN-progress project (when you open the app).</div>';
+                '<div style="margin-top:6px;color:#777;line-height:1.35;">A copy appears in the table titled for that date (e.g. “Jan 5 Tue”) as soon as it exists — or on that day in today\'s cell of the current WeekNN-progress project.</div>';
             const inp = remindPopEl.querySelector('#rpDate');
             function apply(val) {
                 nodes.forEach(function (t) { if (val) { t.remind = val; delete t.remindDone; } else { delete t.remind; delete t.remindDone; } });
@@ -10208,10 +10208,9 @@ function insertNewCheckboxLine(currentLine) {
                 window.__wkRemindersScan = function (force) {
                     if (scanning || typeof currentUser === 'undefined' || !currentUser || !projectsCache.length) return Promise.resolve();
                     const now = new Date(), today = ymdOf(now), key = 'wkRemScan_' + currentUser.uid;
-                    if (!force) { try { if (localStorage.getItem(key) === today) return Promise.resolve(); } catch (e) {} }
+                    if (!force) { try { if (Date.now() - (+localStorage.getItem(key) || 0) < 3 * 3600 * 1000) return Promise.resolve(); } catch (e) {} }
                     const wkName = ('Week' + getISOWeekNumber(getMonday(now)) + '-progress').toLowerCase();
                     const tp = projectsCache.find(function (x) { return (x.name || '').trim().toLowerCase() === wkName; });
-                    if (!tp) return Promise.resolve(); // this week's project isn't created yet — try again later
                     const todayTitle = MN[now.getMonth()] + ' ' + now.getDate() + ' ' + DN[now.getDay()];
                     scanning = true;
                     return Promise.all(projectsCache.map(function (p) {
@@ -10219,49 +10218,88 @@ function insertNewCheckboxLine(currentLine) {
                         return loadProjectDataForPicker(p.id).then(function (d) { return { id: p.id, data: d }; }).catch(function () { return null; });
                     })).then(function (list) {
                         list = list.filter(Boolean);
-                        const due = [];
+                        try { localStorage.setItem(key, String(Date.now())); } catch (e) {}
+                        // every reminder that hasn't been delivered yet (any date)
+                        const pend = [];
                         list.forEach(function (src) {
-                            const tag = function (n) { if (n.remind && !n.remindDone && n.remind <= today) due.push({ src: src, node: n }); };
-                            if (src.live) getLiveProjectCells().forEach(function (c) { src.liveRoots = (src.liveRoots || []).concat(c.rootId); walk(window.getOutlineTree(c.rootId), tag); });
+                            const tag = function (n) { if (n.remind && !n.remindDone) pend.push({ src: src, node: n }); };
+                            if (src.live) getLiveProjectCells().forEach(function (c) { walk(window.getOutlineTree(c.rootId), tag); });
                             else getCellsFromProjectData(src.data).forEach(function (c) { walk(c.cellRef.tree, tag); });
                         });
-                        try { if (!due.length) localStorage.setItem(key, today); } catch (e) {}
-                        if (!due.length) return;
-                        const tsrc = list.filter(function (s) { return s.id === tp.id; })[0];
-                        if (!tsrc) return;
-                        let liveRoot = null, tcell = null;
-                        if (tsrc.live) { const c = getLiveProjectCells().filter(function (x) { return x.title === todayTitle; })[0]; if (c) liveRoot = c.rootId; }
-                        else tcell = getCellsFromProjectData(tsrc.data).filter(function (x) { return (x.title || '').trim() === todayTitle; })[0];
-                        if (!liveRoot && !tcell) { setStatus('Reminders waiting — today\'s cell (' + todayTitle + ') not found in ' + tp.name); return; }
+                        if (!pend.length) return;
+                        const cellCache = {};
+                        function cellsOf(src) {
+                            if (cellCache[src.id]) return cellCache[src.id];
+                            return (cellCache[src.id] = src.live
+                                ? getLiveProjectCells().map(function (c) { return { title: (c.title || '').trim(), rootId: c.rootId }; })
+                                : getCellsFromProjectData(src.data).map(function (c) { return { title: (c.title || '').trim(), cellRef: c.cellRef }; }));
+                        }
+                        function pname(id) { return (projectsCache.find(function (x) { return x.id === id; }) || {}).name || ''; }
+                        // The table titled for the reminder's date ("Jan 5 Tue"), preferring the WeekNN project of that week
+                        function dayTarget(ds) {
+                            const pp = ds.split('-'), d = new Date(+pp[0], +pp[1] - 1, +pp[2]);
+                            if (isNaN(d)) return null;
+                            const k = MN[d.getMonth()] + ' ' + d.getDate() + ' ' + DN[d.getDay()];
+                            const re = new RegExp('^\\s*week\\s*0*' + getISOWeekNumber(d) + '(?!\\d)', 'i');
+                            const cands = [];
+                            list.forEach(function (sr) { cellsOf(sr).forEach(function (c) { if (c.title === k) cands.push({ src: sr, cell: c, wk: re.test(pname(sr.id)) }); }); });
+                            return cands.filter(function (x) { return x.wk; })[0] || cands[0] || null;
+                        }
+                        function todayTarget() {
+                            if (!tp) return null;
+                            const sr = list.filter(function (x) { return x.id === tp.id; })[0];
+                            if (!sr) return null;
+                            const c = cellsOf(sr).filter(function (x) { return x.title === todayTitle; })[0];
+                            return c ? { src: sr, cell: c } : null;
+                        }
                         const existing = {};
-                        walk(liveRoot ? window.getOutlineTree(liveRoot) : tcell.cellRef.tree, function (n) { if (n.remindFrom) existing[n.remindFrom] = true; });
-                        let added = 0;
-                        due.forEach(function (d) {
-                            const rf = d.node.id + '@' + d.node.remind;
-                            if (!existing[rf]) {
+                        function existingFor(t) {
+                            const kk = t.src.id + '|' + t.cell.title;
+                            if (!existing[kk]) {
+                                existing[kk] = {};
+                                walk(t.cell.rootId ? window.getOutlineTree(t.cell.rootId) : t.cell.cellRef.tree, function (n) { if (n.remindFrom) existing[kk][n.remindFrom] = true; });
+                            }
+                            return existing[kk];
+                        }
+                        let added = 0; const touched = {}, liveRootsTouched = {};
+                        pend.forEach(function (d) {
+                            let t = dayTarget(d.node.remind);
+                            if (!t && d.node.remind <= today) t = todayTarget();
+                            if (!t) return; // its date table doesn't exist yet — keep waiting
+                            const ex = existingFor(t), rf = d.node.id + '@' + d.node.remind;
+                            if (!ex[rf]) {
                                 const copy = window.cloneOutlineNodeDeep(d.node);
                                 walk([copy], function (n) { delete n.remind; delete n.remindDone; });
-                                copy.remindFrom = rf; existing[rf] = true; added++;
-                                if (liveRoot) window.appendNodeToRoot(liveRoot, copy);
-                                else { tcell.cellRef.tree = tcell.cellRef.tree || []; tcell.cellRef.tree.push(copy); }
+                                copy.remindFrom = rf; ex[rf] = true; added++;
+                                if (t.cell.rootId) { window.appendNodeToRoot(t.cell.rootId, copy); liveRootsTouched[t.cell.rootId] = 1; }
+                                else { t.cell.cellRef.tree = t.cell.cellRef.tree || []; t.cell.cellRef.tree.push(copy); }
+                                touched[t.src.id] = t.src;
                             }
-                            d.node.remindDone = true;
+                            d.node.remindDone = true; touched[d.src.id] = d.src;
                         });
-                        const saves = [], touched = {};
-                        due.forEach(function (d) { touched[d.src.id] = d.src; });
-                        if (!tsrc.live) touched[tsrc.id] = tsrc;
-                        Object.keys(touched).forEach(function (id) { if (!touched[id].live) saves.push(saveProjectDataDirect(id, touched[id].data)); });
+                        const ids = Object.keys(touched);
+                        if (!ids.length) return;
+                        const saves = [];
+                        ids.forEach(function (id) { if (!touched[id].live) saves.push(saveProjectDataDirect(id, touched[id].data)); });
                         return Promise.all(saves).then(function () {
-                            if (touched[currentProjectId] || tsrc.live) {
-                                (document.querySelectorAll('#tablesContainer .outline-root') || []).forEach(function (r) { if (r.id) window.rerenderOutlineRoot(r.id); });
+                            if (touched[currentProjectId]) {
+                                document.querySelectorAll('#tablesContainer .outline-root').forEach(function (r) { if (r.id) window.rerenderOutlineRoot(r.id); });
                                 window.scheduleCloudAutoSave();
                             }
-                            try { localStorage.setItem(key, today); } catch (e) {}
-                            if (added) setStatus('⏰ ' + added + ' reminder' + (added === 1 ? '' : 's') + ' added to today (' + todayTitle + ') in ' + tp.name);
+                            if (added) setStatus('⏰ ' + added + ' reminder' + (added === 1 ? '' : 's') + ' placed in the table' + (added === 1 ? '' : 's') + ' of its date');
                         });
                     }).catch(function (err) { console.error('Reminder scan failed:', err); })
                       .then(function () { scanning = false; });
                 };
+                // Re-check when projects or the open project's table titles change (e.g. a new week project / day table is created)
+                let lastSig = null;
+                setInterval(function () {
+                    if (typeof currentUser === 'undefined' || !currentUser || !projectsCache.length) return;
+                    let sig = projectsCache.map(function (x) { return x.id; }).join(',') + '|' + (currentProjectId || '') + '|';
+                    try { sig += getLiveProjectCells().map(function (c) { return c.title; }).join(';'); } catch (e) {}
+                    if (lastSig !== null && sig !== lastSig) setTimeout(function () { window.__wkRemindersScan(true); }, 1500);
+                    lastSig = sig;
+                }, 60000);
                 let tries = 0;
                 const iv = setInterval(function () {
                     tries++;
