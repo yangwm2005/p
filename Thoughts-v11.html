@@ -1115,7 +1115,9 @@ td.cell-collapsed .cell-divider-button { display: none; }
 .outline-node-row.is-para .outline-bullet { display: none; }
 .outline-node-row.is-para .outline-text { padding-left: 2px; }
 .outline-node-row.is-divider::before, .outline-node-row.is-divider::after { content: ''; flex: 1 1 24px; border-top: 2px solid #b8c0cf; margin: 0 4px; }
-.outline-node-row.is-divider .outline-bullet, .outline-node-row.is-divider .outline-checkbox, .outline-node-row.is-divider .outline-fold-count { display: none; }
+.outline-node-row.is-divider .outline-bullet, .outline-node-row.is-divider .outline-checkbox { display: none; }
+.outline-node-row.is-divider.has-kids .outline-bullet { display: block; order: -1; margin-right: 2px; }
+.outline-node-row.is-divider.has-kids { max-width: 300px; }
 .outline-node-row.is-divider .outline-text { flex: 0 1 auto; min-width: 56px; text-align: center; font-size: 12px; font-weight: 700; letter-spacing: .04em; color: #6b7690; }
 .outline-node-row.is-divider .outline-text:empty:not(:focus)::before { content: 'section'; color: #b3bac8; font-weight: 400; }
 .outline-node-row.is-divider .outline-text:empty:not(:focus) { cursor: text; }
@@ -5615,7 +5617,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.25 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Thoughts v1.26 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -6043,6 +6045,16 @@ function insertNewCheckboxLine(currentLine) {
                 targets.forEach(function (t) { if (t.para) delete t.para; else t.para = true; });
                 renderRoot(menuRootId, { focusId: n.id, cursorPos: 'keep' });
             }, !!n.para);
+            menuButton('📁 Wrap into a section (title + fold)', function () {
+                window.outlineWrapInSection(menuRootId, targets.map(function (t) { return t.id; }));
+            });
+            menuButton('📁 Insert new section below', function () {
+                window.outlineInsertDividerAfter(menuRootId, n.id, true);
+            });
+            if (n.divider) {
+                if (n.children.length) menuButton('⤴ Ungroup this section', function () { window.outlineSectionUngroup(menuRootId, n.id); });
+                else menuButton('⤵ Take the items below into this section', function () { window.outlineSectionTakeBelow(menuRootId, n.id); });
+            }
             menuButton('— Insert section line below', function () {
                 window.outlineInsertDividerAfter(menuRootId, n.id);
             });
@@ -6849,7 +6861,7 @@ function insertNewCheckboxLine(currentLine) {
             nodeEl.dataset.nodeId = n.id;
 
             const row = document.createElement('div');
-            row.className = 'outline-node-row' + (n.divider ? ' is-divider' : '') + (n.para ? ' is-para' : '');
+            row.className = 'outline-node-row' + (n.divider ? ' is-divider' : '') + (n.divider && n.children && n.children.length ? ' has-kids' : '') + (n.para ? ' is-para' : '');
             row.dataset.nodeId = n.id;
             row.dataset.rootId = rootId;
 
@@ -7469,17 +7481,60 @@ function insertNewCheckboxLine(currentLine) {
             if (!st) return false;
             const node = newNode('');
             node.divider = true;
+            node.children.push(newNode(''));
             st.tree.push(node);
             renderRoot(rootId, { focusId: node.id, cursorPos: 'start' });
             return true;
         };
-        window.outlineInsertDividerAfter = function (rootId, nodeId) {
+        // Wrap sibling items into a new titled, foldable section
+        window.outlineWrapInSection = function (rootId, nodeIds) {
+            const st = roots[rootId];
+            if (!st || !nodeIds.length) return false;
+            const first = findNodeAndParent(st.tree, nodeIds[0]);
+            if (!first) return false;
+            const arr = first.parentArr;
+            const picked = nodeIds.map(function (id) { return findNodeAndParent(st.tree, id); })
+                .filter(function (f) { return f && f.parentArr === arr; })
+                .sort(function (a, b) { return a.index - b.index; });
+            if (!picked.length) return false;
+            const sec = newNode('');
+            sec.divider = true;
+            const at = picked[0].index;
+            picked.forEach(function (f) { sec.children.push(f.node); });
+            picked.slice().reverse().forEach(function (f) { arr.splice(f.index, 1); });
+            arr.splice(at, 0, sec);
+            renderRoot(rootId, { focusId: sec.id, cursorPos: 'start' });
+            return true;
+        };
+        // Turn a flat section line into a section: take the items below it (up to the next section line)
+        window.outlineSectionTakeBelow = function (rootId, nodeId) {
+            const st = roots[rootId];
+            const f = st && findNodeAndParent(st.tree, nodeId);
+            if (!f) return false;
+            let j = f.index + 1;
+            while (j < f.parentArr.length && !f.parentArr[j].divider) j++;
+            const moved = f.parentArr.splice(f.index + 1, j - f.index - 1);
+            moved.forEach(function (m) { f.node.children.push(m); });
+            renderRoot(rootId, { focusId: nodeId, cursorPos: 'keep' });
+            return true;
+        };
+        window.outlineSectionUngroup = function (rootId, nodeId) {
+            const st = roots[rootId];
+            const f = st && findNodeAndParent(st.tree, nodeId);
+            if (!f) return false;
+            const kids = f.node.children.splice(0);
+            f.parentArr.splice.apply(f.parentArr, [f.index + 1, 0].concat(kids));
+            renderRoot(rootId, { focusId: nodeId, cursorPos: 'keep' });
+            return true;
+        };
+        window.outlineInsertDividerAfter = function (rootId, nodeId, withItem) {
             const st = roots[rootId];
             if (!st) return false;
             const f = findNodeAndParent(st.tree, nodeId);
             if (!f) return false;
             const node = newNode('');
             node.divider = true;
+            if (withItem) node.children.push(newNode(''));
             f.parentArr.splice(f.index + 1, 0, node);
             renderRoot(rootId, { focusId: node.id, cursorPos: 'start' });
             return true;
@@ -7493,7 +7548,7 @@ function insertNewCheckboxLine(currentLine) {
                 db.type = 'button';
                 db.className = 'cell-divider-button';
                 db.textContent = '—';
-                db.title = 'Insert a section line';
+                db.title = 'Insert a section block (title + items you can fold)';
                 db.addEventListener('click', function (e) {
                     e.preventDefault();
                     const r = td.querySelector('.outline-root');
