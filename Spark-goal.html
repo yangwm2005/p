@@ -133,7 +133,30 @@
   .sync-status.error { background:#f44336; }
   .sync-status.offline { background:#9e9e9e; }
   @keyframes pulse { 50% { opacity:.4; } }
+  .gt-scroll { overflow-x:auto; }
+  .gt { min-width:760px; border:1px solid #e5e7eb; border-radius:8px; }
+  .gt, .gt * { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  .gt-row { display:grid; grid-template-columns:200px 1fr; border-top:1px solid #e5e7eb; }
+  .gt-row:first-child { border-top:none; background:#f9fafb; }
+  .gt-name { padding:8px 10px; border-right:1px solid #e5e7eb; font-size:.8rem; font-weight:700; overflow-wrap:anywhere; }
+  .gt-name small { display:block; font-weight:400; color:var(--muted); }
+  .gt-track { position:relative; min-height:58px; overflow:hidden; }
+  .gt-head { min-height:42px; }
+  .gt-month { position:absolute; top:2px; font-size:.75rem; font-weight:700; padding-left:4px; white-space:nowrap; }
+  .gt-tick { position:absolute; bottom:2px; font-size:.65rem; color:var(--muted); transform:translateX(2px); }
+  .gt-line { position:absolute; top:0; bottom:0; border-left:1px solid #eef0f3; }
+  .gt-line.month { border-color:#9ca3af; }
+  .gt-today { position:absolute; top:0; bottom:0; border-left:2px solid var(--red); z-index:3; pointer-events:none; }
+  .gt-seg { position:absolute; top:10px; height:22px; border:1px solid var(--goal-color); background:#fff; font-size:.62rem; text-align:center; line-height:20px; overflow:hidden; }
+  .gt-seg.g { background:var(--green); color:#fff; } .gt-seg.y { background:var(--yellow); color:#fff; } .gt-seg.r { background:var(--red); color:#fff; }
+  .gt-stripe { position:absolute; top:34px; height:4px; background:var(--goal-color); }
+  .gt-dot { position:absolute; top:43px; width:9px; height:9px; margin-left:-4.5px; padding:0; border-radius:50%; z-index:2; }
+  .gt-dot.done { background:var(--green); border:1px solid var(--green); }
+  .gt-dot.missed { background:var(--red); border:1px solid var(--red); }
+  .gt-dot.due { background:#fff; border:2px solid var(--accent); }
+  .gt-dot.upcoming { background:#fff; border:1px solid #9ca3af; }
   @media print {
+    .modal-bg:not(.open) { display:none !important; }
     header, .toolbar, .today-strip, .no-print { display:none !important; }
     body { background:#fff; }
     .modal-bg { position:static; background:none; display:block; padding:0; }
@@ -149,6 +172,7 @@
   </div>
   <div class="toolbar" style="margin:0;">
     <button class="btn-primary" onclick="addGoal()">+ New goal</button>
+    <button class="btn-secondary" onclick="openGantt()">Gantt view</button>
     <button class="btn-secondary" onclick="openOverview()">Month / 3-month overview</button>
     <button class="btn-secondary" onclick="openWorksheet()">Printable worksheet</button>
     <button class="btn-secondary" onclick="exportJSON()">Export JSON</button>
@@ -214,6 +238,28 @@
     </div>
     <div class="goal-legend" id="goalLegend"></div>
     <div id="overviewContent"></div>
+  </div>
+</div>
+
+<div class="modal-bg" id="ganttModal">
+  <div class="modal">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
+      <h2 style="margin:0;">Gantt view — ongoing goals</h2>
+      <div class="no-print">
+        <button class="btn-primary" onclick="window.print()">Print</button>
+        <button class="btn-secondary" onclick="closeGantt()">Close</button>
+      </div>
+    </div>
+    <div class="ov-controls no-print">
+      <select id="gtMonths" onchange="renderGantt()">
+        <option value="1">1 month</option>
+        <option value="3" selected>3 months</option>
+      </select>
+      <button class="btn-secondary" onclick="shiftGantt(-1)">← Previous</button>
+      <button class="btn-secondary" onclick="shiftGantt(1)">Next →</button>
+      <button class="btn-secondary" onclick="openGantt()">This month</button>
+    </div>
+    <div id="ganttContent"></div>
   </div>
 </div>
 
@@ -521,6 +567,7 @@ function renderCalendar(goal) {
 
 function render() {
   renderTodayStrip();
+  if (ganttOpen()) queueMicrotask(renderGantt);
   const container = document.getElementById('goals');
   container.innerHTML = '';
   document.getElementById('emptyState').style.display = state.goals.length ? 'none' : 'block';
@@ -741,6 +788,85 @@ function renderOverview() {
   });
   html += `</tbody></table></div>`;
   document.getElementById('overviewContent').innerHTML = html;
+}
+
+/* ---------- Gantt view ---------- */
+let ganttAnchor = startOfMonth(new Date());
+function ganttOpen() { return document.getElementById('ganttModal').classList.contains('open'); }
+function openGantt() {
+  ganttAnchor = startOfMonth(new Date());
+  document.getElementById('ganttModal').classList.add('open');
+  renderGantt();
+}
+function closeGantt() { document.getElementById('ganttModal').classList.remove('open'); }
+function shiftGantt(delta) { ganttAnchor = addMonths(ganttAnchor, delta); renderGantt(); }
+function renderGantt() {
+  const months = parseInt(document.getElementById('gtMonths').value, 10);
+  const start = ganttAnchor, end = addMonths(start, months);   // end is exclusive
+  const dayNo = d => Math.round((d - start) / 86400000);
+  const total = dayNo(end);
+  const pct = n => (n / total * 100).toFixed(3) + '%';
+  const short = d => d.toLocaleDateString(undefined, { month:'short', day:'numeric' });
+
+  let grid = '', head = '';
+  for (let m = 0; m < months; m++) {
+    const ms = addMonths(start, m);
+    head += `<span class="gt-month" style="left:${pct(dayNo(ms))}">${ms.toLocaleDateString(undefined,{month:'long', year:'numeric'})}</span>`;
+    if (m) grid += `<i class="gt-line month" style="left:${pct(dayNo(ms))}"></i>`;
+  }
+  for (let d = new Date(start); d < end; d.setDate(d.getDate() + 1)) {
+    if (d.getDay() !== 1) continue;   // Mondays
+    head += `<span class="gt-tick" style="left:${pct(dayNo(d))}">${d.getDate()}</span>`;
+    grid += `<i class="gt-line" style="left:${pct(dayNo(d))}"></i>`;
+  }
+  const now = new Date(); now.setHours(0,0,0,0);
+  const today = now >= start && now < end ? `<i class="gt-today" style="left:${pct(dayNo(now) + .5)}" title="Today"></i>` : '';
+
+  const shown = state.goals
+    .filter(g => planStart(g) < end && planEnd(g) >= start)
+    .sort((a, b) => planStart(a) - planStart(b));
+
+  const rows = shown.map(g => {
+    const color = goalColor(g);
+    const from = Math.max(0, dayNo(planStart(g)));
+    const to = Math.min(total, dayNo(planEnd(g)) + 1);
+    let bar = `<i class="gt-stripe" style="left:${pct(from)}; width:${pct(to - from)}"></i>`;
+    for (let w = 1; w <= planWeeks(g); w++) {
+      const ws = weekRange(g, w).start;
+      const a = Math.max(0, dayNo(ws)), b = Math.min(total, dayNo(ws) + 7);
+      if (b <= a) continue;
+      const r = weekRollup(g, w);
+      const eff = (g.weeks[w] && g.weeks[w].status) || r.auto || '';
+      const tip = `Week ${w} from ${short(ws)}` + (r.scheduled ? `: ${r.done}/${r.scheduled} done` : '');
+      bar += `<span class="gt-seg ${eff}" style="left:${pct(a)}; width:${pct(b - a)}" title="${tip}">W${w}</span>`;
+    }
+    let done = 0, scheduled = 0;
+    for (let d = new Date(start); d < end; d.setDate(d.getDate() + 1)) {
+      const st = dayStateForGoal(g, d);
+      if (!st) continue;
+      scheduled++;
+      if (st === 'done') done++;
+      if (months === 1) bar += `<button class="gt-dot ${st}" style="left:${pct(dayNo(d) + .5)}" title="${short(d)}: ${st}" onclick="toggleDay('${g.id}','${isoDate(d)}')"></button>`;
+    }
+    return `<div class="gt-row">
+      <div class="gt-name" style="border-left:4px solid ${color}">${escapeHtml(g.goalText || '(untitled goal)')}
+        <small>${short(planStart(g))} – ${short(planEnd(g))} · ${done}/${scheduled} done</small></div>
+      <div class="gt-track" style="--goal-color:${color}">${grid}${bar}${today}</div>
+    </div>`;
+  }).join('');
+
+  const hidden = state.goals.length - shown.length;
+  document.getElementById('ganttContent').innerHTML = (shown.length ? `
+    <div class="gt-scroll"><div class="gt">
+      <div class="gt-row"><div class="gt-name">Goal</div><div class="gt-track gt-head">${head}${today}</div></div>
+      ${rows}
+    </div></div>
+    <div class="ov-legend">
+      <span>Week blocks: green ≥ 80%, yellow ≥ 40%, red below that (or your manual colour)</span>
+      <span><i class="goal-swatch" style="background:var(--red); width:3px;"></i> today</span>
+      ${months === 1 ? '<span>Dots are scheduled days; click one to tick it</span>' : ''}
+    </div>` : '<div class="empty">No goals run during this period.</div>')
+    + (hidden ? `<div class="empty">${hidden} goal(s) outside this period are not shown.</div>` : '');
 }
 
 /* ---------- Worksheet ---------- */
