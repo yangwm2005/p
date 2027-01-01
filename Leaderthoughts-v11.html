@@ -5612,7 +5612,7 @@ function insertNewCheckboxLine(currentLine) {
 </script>
 
 <footer>
-    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.22 — simple always-on cloud sync
+    Copyright © 2026 Dr. Wen-Ming Yang Leader v1.23 — simple always-on cloud sync
     
 <!--     (Add New Table/Single/Plain/Review/Summary now scroll to and focus the newly created table) WM
 -->
@@ -10282,7 +10282,7 @@ function insertNewCheckboxLine(currentLine) {
                 document.head.appendChild(css);
                 const fab = document.createElement('button'); fab.id = 'calFab'; fab.type = 'button'; fab.textContent = '📆'; fab.title = 'Month calendar — week plans & days';
                 const panel = document.createElement('div'); panel.id = 'calPanel';
-                panel.innerHTML = '<div class="ch"><button type="button" id="calPrev">‹</button><b id="calTitle"></b><button type="button" id="calNext">›</button><button type="button" id="calToday">Today</button></div><div id="calGrid"></div><div id="calPick"></div><div id="calMsg"></div>';
+                panel.innerHTML = '<div class="ch"><button type="button" id="calPrev">‹</button><b id="calTitle"></b><button type="button" id="calNext">›</button><button type="button" id="calToday">Today</button><button type="button" id="calBig" title="Open the big monthly planner (reminders + items on future days)">🗓</button></div><div id="calGrid"></div><div id="calPick"></div><div id="calMsg"></div>';
                 document.body.appendChild(fab); document.body.appendChild(panel);
                 const grid = panel.querySelector('#calGrid'), msg = panel.querySelector('#calMsg'), pick = panel.querySelector('#calPick');
                 let view = new Date(); view.setDate(1);
@@ -10291,6 +10291,23 @@ function insertNewCheckboxLine(currentLine) {
                 const ukey = function () { return 'wkCalIdx_' + (currentUser ? currentUser.uid : ''); };
                 function say(t) { msg.textContent = t || ''; }
                 function titlesFrom(list) { const o = {}; (list || []).forEach(function (t) { const m = TITLE_RE.exec(t || ''); if (m) o[m[1] + ' ' + (+m[2]) + ' ' + m[3]] = true; }); return o; }
+                function planFrom(cells) {
+                    const days = {}, rem = [];
+                    cells.forEach(function (c) {
+                        const m = TITLE_RE.exec(c.title || ''), k = m ? (m[1] + ' ' + (+m[2]) + ' ' + m[3]) : null;
+                        (function w(tree, top) {
+                            (tree || []).forEach(function (n) {
+                                if (n.remind && !n.remindDone && rem.length < 300) rem.push({ d: n.remind, t: (n.text || '').slice(0, 70) });
+                                if (k && top && !n.divider && (n.text || '').trim()) {
+                                    const arr = days[k] = days[k] || [];
+                                    if (arr.length < 15) arr.push({ t: n.text.slice(0, 70), x: n.done ? 1 : 0, c: n.checkbox ? 1 : 0 });
+                                }
+                                w(n.children, false);
+                            });
+                        })(c.tree, true);
+                    });
+                    return { days: days, rem: rem };
+                }
                 function buildIndex() {
                     if (indexing || !currentUser || !projectsCache.length) return Promise.resolve();
                     indexing = true; say('Indexing projects…');
@@ -10298,14 +10315,14 @@ function insertNewCheckboxLine(currentLine) {
                     const next = {};
                     return Promise.all(projectsCache.map(function (p) {
                         const um = (typeof tsToMillis === 'function') ? tsToMillis(p.updatedAt) : 0;
-                        if (p.id === currentProjectId) { next[p.id] = { name: p.name, titles: titlesFrom(getLiveProjectCells().map(function (c) { return c.title; })), live: true }; return null; }
-                        if (saved[p.id] && saved[p.id].u === um && um) { next[p.id] = { name: p.name, titles: saved[p.id].titles, u: um }; return null; }
+                        if (p.id === currentProjectId) { const lc = getLiveProjectCells(); next[p.id] = { name: p.name, titles: titlesFrom(lc.map(function (c) { return c.title; })), plan: planFrom(lc.map(function (c) { return { title: c.title, tree: window.getOutlineTree(c.rootId) || [] }; })), live: true }; return null; }
+                        if (saved[p.id] && saved[p.id].u === um && um && saved[p.id].plan) { next[p.id] = { name: p.name, titles: saved[p.id].titles, plan: saved[p.id].plan, u: um }; return null; }
                         return loadProjectDataForPicker(p.id).then(function (d) {
-                            next[p.id] = { name: p.name, titles: titlesFrom(getCellsFromProjectData(d).map(function (c) { return c.title; })), u: um };
-                        }).catch(function () { next[p.id] = saved[p.id] || { name: p.name, titles: {} }; });
+                            const cs = getCellsFromProjectData(d); next[p.id] = { name: p.name, titles: titlesFrom(cs.map(function (c) { return c.title; })), plan: planFrom(cs.map(function (c) { return { title: c.title, tree: c.cellRef.tree }; })), u: um };
+                        }).catch(function () { next[p.id] = saved[p.id] || { name: p.name, titles: {}, plan: { days: {}, rem: [] } }; });
                     })).then(function () {
                         index = next;
-                        const store = {}; Object.keys(next).forEach(function (id) { if (!next[id].live) store[id] = { u: next[id].u, titles: next[id].titles }; });
+                        const store = {}; Object.keys(next).forEach(function (id) { if (!next[id].live) store[id] = { u: next[id].u, titles: next[id].titles, plan: next[id].plan }; });
                         try { localStorage.setItem(ukey(), JSON.stringify(store)); } catch (e) {}
                         say('');
                     }).catch(function () { say('Could not index projects'); }).then(function () { indexing = false; render(); });
@@ -10323,7 +10340,7 @@ function insertNewCheckboxLine(currentLine) {
                     let d = mondayOf(view); const todayK = key(new Date());
                     for (let r = 0; r < 6; r++) {
                         const wk = getISOWeekNumber(d), mon = new Date(d), has = weekProjects(wk).length > 0;
-                        if (r > 0 && mon.getMonth() !== view.getMonth() && mon.getDate() > 7) break;
+                        if (r > 0 && mon.getTime() >= new Date(view.getFullYear(), view.getMonth() + 1, 1).getTime()) break;
                         h += '<button type="button" class="w' + (has ? ' has' : '') + '" data-wk="' + wk + '" data-mon="' + mon.getTime() + '" title="' + (has ? 'Open Week' + wk + ' plan' : 'No Week' + wk + ' project') + '">W' + wk + '</button>';
                         for (let i = 0; i < 7; i++) {
                             const k = key(d), inM = d.getMonth() === view.getMonth(), hit = projectsWithDay(k).length > 0;
@@ -10383,6 +10400,90 @@ function insertNewCheckboxLine(currentLine) {
                     if (on) { pick.innerHTML = ''; say(''); render(); buildIndex(); }
                 });
                 document.addEventListener('mousedown', function (e) { if (panel.classList.contains('show') && !panel.contains(e.target) && e.target !== fab) panel.classList.remove('show'); }, true);
+                // ---- 🗓 Big monthly planner: reminders + items sitting on future day tables ----
+                (function () {
+                    const st = document.createElement('style');
+                    st.textContent = '#planOv{position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:10px}#planOv.show{display:flex}' +
+                        '#planBox{background:#fff;color:#222;border-radius:12px;width:min(1180px,98vw);max-height:96vh;overflow:auto;padding:12px 14px;font:13px -apple-system,Segoe UI,Arial,sans-serif;box-shadow:0 12px 44px rgba(0,0,0,.4)}' +
+                        '#planBox button{font:inherit;background:#f1f3f6;color:#222;border:1px solid #d5d9e0;border-radius:6px;padding:3px 10px;cursor:pointer}' +
+                        '#planHead{display:flex;align-items:center;gap:8px;margin-bottom:8px}#planHead b{flex:1;text-align:center;font-size:16px}' +
+                        '#planGrid{display:grid;grid-template-columns:34px repeat(7,minmax(0,1fr));gap:3px}' +
+                        '#planGrid .h{font-size:11px;color:#888;text-align:center;padding:2px}' +
+                        '#planGrid .w{background:#eef1f6;color:#44506a;border-radius:5px;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center}' +
+                        '#planGrid .c{border:1px solid #e1e5ec;border-radius:6px;min-height:96px;padding:3px 4px;overflow:hidden;background:#fff}#planGrid .c.out{background:#f7f8fa}#planGrid .c.today{outline:2px solid #3E63DD;outline-offset:-2px}' +
+                        '#planGrid .dn{font-size:11px;color:#666;font-weight:700;cursor:pointer}#planGrid .c.out .dn{color:#bbb}' +
+                        '#planGrid .it{font-size:11px;line-height:1.3;padding:1px 4px;margin-top:2px;border-radius:4px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+                        '#planGrid .it.r{background:#fff3d6;color:#8a5a00}#planGrid .it.d{background:#e8f0fe;color:#1a3fa0}#planGrid .it.x{text-decoration:line-through;opacity:.6}#planGrid .more{font-size:10px;color:#777;margin-top:2px}' +
+                        '#planLegend{font-size:12px;color:#555;margin-top:8px}';
+                    document.head.appendChild(st);
+                    const ov = document.createElement('div'); ov.id = 'planOv';
+                    ov.innerHTML = '<div id="planBox"><div id="planHead"><button type="button" id="plPrev">‹</button><b id="plTitle"></b><button type="button" id="plNext">›</button><button type="button" id="plToday">Today</button><button type="button" id="plClose">✕</button></div><div id="planGrid"></div><div id="planLegend"><span style="background:#fff3d6;color:#8a5a00;padding:0 6px;border-radius:4px;">⏰ reminder</span> &nbsp;<span style="background:#e8f0fe;color:#1a3fa0;padding:0 6px;border-radius:4px;">item in that day\'s table</span> &nbsp; Click an entry to open its project. <span id="plMsg"></span></div></div>';
+                    document.body.appendChild(ov);
+                    let pv = new Date(); pv.setDate(1);
+                    const pg = ov.querySelector('#planGrid');
+                    function dstr(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+                    function draw() {
+                        ov.querySelector('#plTitle').textContent = MN[pv.getMonth()] + ' ' + pv.getFullYear();
+                        let h = '<div class="h">Wk</div>' + ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(function (x) { return '<div class="h">' + x + '</div>'; }).join('');
+                        const d = mondayOf(pv), tk = new Date().toDateString();
+                        const ids = Object.keys(index);
+                        for (let r = 0; r < 6; r++) {
+                            const wk = getISOWeekNumber(d);
+                            if (r > 0 && d.getTime() >= new Date(pv.getFullYear(), pv.getMonth() + 1, 1).getTime()) break;
+                            h += '<div class="w">W' + wk + '</div>';
+                            for (let i = 0; i < 7; i++) {
+                                const k = key(d), ds = dstr(d), ents = [];
+                                ids.forEach(function (id) {
+                                    const pl = index[id].plan; if (!pl) return;
+                                    (pl.rem || []).forEach(function (x) { if (x.d === ds) ents.push({ id: id, t: x.t, r: 1 }); });
+                                    (pl.days[k] || []).forEach(function (x) { ents.push({ id: id, t: x.t, x: x.x, c: x.c, k: k }); });
+                                });
+                                const show = ents.slice(0, 5);
+                                h += '<div class="c' + (d.getMonth() !== pv.getMonth() ? ' out' : '') + (d.toDateString() === tk ? ' today' : '') + '" data-k="' + k + '" data-t="' + d.getTime() + '"><div class="dn">' + d.getDate() + '</div>' +
+                                    show.map(function (e) {
+                                        return '<div class="it ' + (e.r ? 'r' : 'd') + (e.x ? ' x' : '') + '" data-id="' + e.id + '" data-k="' + (e.k || '') + '" data-txt="' + esc1(e.t) + '" title="' + esc1((e.r ? '⏰ ' : '') + e.t + '  —  ' + (index[e.id].name || '')) + '">' + (e.r ? '⏰ ' : (e.c ? (e.x ? '☑ ' : '☐ ') : '• ')) + esc1(e.t) + '</div>';
+                                    }).join('') + (ents.length > 5 ? '<div class="more">+' + (ents.length - 5) + ' more</div>' : '') + '</div>';
+                                d.setDate(d.getDate() + 1);
+                            }
+                        }
+                        pg.innerHTML = h;
+                    }
+                    function esc1(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+                    function flashText(txt) {
+                        let tries = 0;
+                        (function poll() {
+                            const el = [].slice.call(document.querySelectorAll('#tablesContainer .outline-text')).filter(function (e) { return e.textContent.trim().slice(0, 70) === txt; })[0];
+                            if (el) { const row = el.closest('.outline-node-row') || el; row.scrollIntoView({ behavior: 'smooth', block: 'center' }); const o = row.style.background; row.style.background = '#ffe08a'; setTimeout(function () { row.style.background = o; }, 2000); }
+                            else if (++tries < 40) setTimeout(poll, 150);
+                        })();
+                    }
+                    pg.addEventListener('click', function (e) {
+                        const it = e.target.closest('.it'), dn = e.target.closest('.dn');
+                        if (it) {
+                            const id = it.dataset.id; ov.classList.remove('show');
+                            if (it.dataset.k) openProject(id, it.dataset.k);
+                            else { openProject(id, null); setTimeout(function () { flashText(it.dataset.txt); }, id === currentProjectId ? 0 : 700); if (id === currentProjectId) flashText(it.dataset.txt); }
+                        } else if (dn) {
+                            const c = dn.closest('.c'), ids = projectsWithDay(c.dataset.k);
+                            if (!ids.length) return;
+                            const wk = getISOWeekNumber(new Date(+c.dataset.t));
+                            const pref = ids.filter(function (id) { return weekProjects(wk).some(function (x) { return x.id === id; }); }), cand = pref.length ? pref : ids;
+                            ov.classList.remove('show');
+                            openProject(cand.indexOf(currentProjectId) >= 0 ? currentProjectId : cand[0], c.dataset.k);
+                        }
+                    });
+                    ov.querySelector('#plPrev').onclick = function () { pv.setMonth(pv.getMonth() - 1); draw(); };
+                    ov.querySelector('#plNext').onclick = function () { pv.setMonth(pv.getMonth() + 1); draw(); };
+                    ov.querySelector('#plToday').onclick = function () { pv = new Date(); pv.setDate(1); draw(); };
+                    ov.querySelector('#plClose').onclick = function () { ov.classList.remove('show'); };
+                    ov.addEventListener('mousedown', function (e) { if (e.target === ov) ov.classList.remove('show'); });
+                    panel.querySelector('#calBig').onclick = function () {
+                        panel.classList.remove('show'); ov.classList.add('show'); pv = new Date(); pv.setDate(1);
+                        ov.querySelector('#plMsg').textContent = 'Indexing…'; draw();
+                        buildIndex().then(function () { ov.querySelector('#plMsg').textContent = ''; draw(); });
+                    };
+                    window.__wkPlannerDraw = draw;
+                })();
                 window.__wkCalendarIndex = buildIndex;
             })();
 
